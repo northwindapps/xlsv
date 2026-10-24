@@ -92,6 +92,18 @@ final class GraphAnimator: NSObject {
         return max(-5.0, min(5.0, Float(result)))
     }
 
+    // One "x,y" entry per grid point at the current t (0 where invalid), like makeGeometry's.
+    func surfaceValues() -> [String: Float] {
+        let resolution = GraphAnimator.resolution
+        var results: [String: Float] = [:]
+        for y in 0..<resolution {
+            for x in 0..<resolution {
+                results["\(x),\(y)"] = z(x: GraphAnimator.coordinate(x), y: GraphAnimator.coordinate(y)) ?? 0
+            }
+        }
+        return results
+    }
+
     // `results` gets one "x,y" entry per grid point (0 where invalid), as before.
     func makeGeometry(results: inout [String: Float]) -> SCNGeometry {
         let resolution = GraphAnimator.resolution
@@ -386,6 +398,7 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
     
     var hostingController: UIHostingController<SceneKitGraphView>?
     var graphAnimator: GraphAnimator?
+    var graphExpression: String?
     weak var graphPlayButton: UIButton?
     weak var graphTimeSlider: UISlider?
     weak var graphTimeLabel: UILabel?
@@ -2481,6 +2494,7 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
         self.graphAnimator?.pause()
         let animator = GraphAnimator(expression: expression)
         self.graphAnimator = animator
+        self.graphExpression = expression
 
         let swiftUIView = SceneKitGraphView(functionExpression: expression, animator: animator) { data in
                 graphData = data
@@ -2494,9 +2508,10 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
                            let colNum = Int(components[0]),
                            let rowNum = Int(components[1]) {
                             
-                            let excelCol = ExcelHelper().GetExcelColumnName(columnNumber: colNum)
+                            // Data starts at B2 (row 1 / column A hold the axis values).
+                            let excelCol = ExcelHelper().GetExcelColumnName(columnNumber: colNum + 2)
                             
-                            let excelRow = rowNum
+                            let excelRow = rowNum + 2
                             
                             self.locationInExcel.append("\(excelCol)\(excelRow)")
                             
@@ -2545,7 +2560,7 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
             
            
          
-                self.content.append(expression)
+                self.content.append(self.graphHeaderText(expression: expression, animator: animator))
                 self.locationInExcel.append("A1")
                 self.location.append("1,1") // 管理用インデックス
                 self.textsize.append(String(self.selectingSize))
@@ -2680,6 +2695,7 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
             slider.value = 0
             slider.translatesAutoresizingMaskIntoConstraints = false
             slider.addTarget(self, action: #selector(graphTimeSliderChanged(_:)), for: .valueChanged)
+            slider.addTarget(self, action: #selector(graphTimeSliderReleased(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
 
             let timeLabel = UILabel()
             timeLabel.textColor = .white
@@ -2729,10 +2745,60 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
             guard let animator = graphAnimator else { return }
             if animator.isPlaying {
                 animator.pause()
+                refreshGridFromGraph()
             } else {
                 animator.play()
             }
             graphPlayButton?.setTitle(animator.isPlaying ? "❚❚" : "▶︎", for: .normal)
+        }
+
+        @objc func graphTimeSliderReleased(_ slider: UISlider) {
+            refreshGridFromGraph()
+        }
+
+        // A1 holds the formula; for animated ones it also records which t the grid shows.
+        func graphHeaderText(expression: String, animator: GraphAnimator) -> String {
+            guard animator.usesTime else { return expression }
+            return expression + String(format: "  [t = %.2f]", animator.time)
+        }
+
+        // Rewrites the surface cells (B2 onward) and A1 with the values at the current t.
+        // Only runs when playback stops / the slider is released, not per frame. Cells are
+        // updated in place, so anything else the user has typed into the sheet survives.
+        func refreshGridFromGraph() {
+            guard let animator = graphAnimator, animator.usesTime else { return }
+            let expression = graphExpression ?? ""
+
+            var indexByLocation: [String: Int] = [:]
+            for (i, loc) in location.enumerated() {
+                indexByLocation[loc] = i
+            }
+
+            func setCell(_ loc: String, _ text: String) {
+                if let i = indexByLocation[loc] {
+                    content[i] = text
+                } else {
+                    // The user cleared this cell since the graph was drawn.
+                    content.append(text)
+                    location.append(loc)
+                    textsize.append(String(selectingSize))
+                    bgcolor.append(selectingBgColor)
+                    tcolor.append(selectingColor)
+                    indexByLocation[loc] = location.count - 1
+                }
+            }
+
+            for (key, value) in animator.surfaceValues() {
+                let components = key.split(separator: ",")
+                guard components.count == 2, let x = Int(components[0]), let y = Int(components[1]) else { continue }
+                setCell("\(x + 2),\(y + 2)", String(value))
+            }
+            setCell("1,1", graphHeaderText(expression: expression, animator: animator))
+
+            saveAsLocalJson(filename: "csv_sheet1")
+            // formulas elsewhere in the sheet may reference the surface cells
+            calculatormode_update_main()
+            myCollectionView.reloadData()
         }
 
         // Dragging the slider takes over from playback.
