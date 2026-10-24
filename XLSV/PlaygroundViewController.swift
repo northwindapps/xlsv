@@ -27,14 +27,232 @@ var fontcolorClass2 = colorclass()
 var pasteboard2 = UIPasteboard.general
 
 
+// Owns the parsed formula and the surface mesh for SceneKitGraphView, so the mesh can
+// be rebuilt whenever t changes (play/pause + t slider in PlaygroundViewController).
+// The formula is parsed once and evaluated with x/y/t bound as variables -- the old
+// approach string-replaced "x"/"y" with numbers, which also mangled function names
+// that contain those letters (exp, max), and would have broken sqrt/tan/atan for "t".
+final class GraphAnimator: NSObject {
+    static let resolution = 51
+    static let timeRange: ClosedRange<Double> = 0...(2 * Double.pi)
+    // radians of t per second of playback
+    static let playbackSpeed = 1.0
+
+    private static let allowedVariables: Set<String> = ["x", "y", "t", "pi", "e"]
+
+    private let service = ASTCalculationService()
+    private let ast: ASTNode?
+    let usesTime: Bool
+
+    private(set) var time: Double = 0
+    var isPlaying: Bool { displayLink != nil }
+    var onTimeChanged: ((Double) -> Void)?
+
+    weak var graphNode: SCNNode?
+    private var dotNodes: [String: SCNNode] = [:]
+    var selectedIndices: Set<String> = [] {
+        didSet {
+            if selectedIndices != oldValue { rebuildSelectionDots() }
+        }
+    }
+
+    private var displayLink: CADisplayLink?
+    private var lastTimestamp: CFTimeInterval?
+
+    init(expression: String) {
+        let parser = ASTCalculationService()
+        let parsed = try? parser.parseExpressionStrict(expression)
+        ast = parsed
+        usesTime = parsed.map { parser.variableNames(in: $0).contains("t") } ?? false
+        super.init()
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    // Must parse completely, use both x and y, and nothing besides x/y/t/pi/e.
+    static func isValidExpression(_ expression: String) -> Bool {
+        let service = ASTCalculationService()
+        guard let ast = try? service.parseExpressionStrict(expression) else { return false }
+        let names = service.variableNames(in: ast)
+        return names.contains("x") && names.contains("y") && names.isSubset(of: allowedVariables)
+    }
+
+    static func coordinate(_ index: Int) -> Float {
+        return Float(index) / Float(resolution - 1) * 10 - 5
+    }
+
+    // nil when the formula can't be evaluated at this point (domain error etc.)
+    func z(x: Float, y: Float) -> Float? {
+        guard let ast = ast,
+              let result = try? service.evaluate(ast, variables: ["x": Double(x), "y": Double(y), "t": time]),
+              result.isFinite else { return nil }
+        // ✅ clamp to [-5, 5] i personally like withough clamp but ..
+        return max(-5.0, min(5.0, Float(result)))
+    }
+
+    // `results` gets one "x,y" entry per grid point (0 where invalid), as before.
+    func makeGeometry(results: inout [String: Float]) -> SCNGeometry {
+        let resolution = GraphAnimator.resolution
+        var vertices = [SCNVector3]()
+        var valid = [Bool]()
+        vertices.reserveCapacity(resolution * resolution)
+        valid.reserveCapacity(resolution * resolution)
+
+        for y in 0..<resolution {
+            for x in 0..<resolution {
+                let xf = GraphAnimator.coordinate(x)
+                let yf = GraphAnimator.coordinate(y)
+                let zf = z(x: xf, y: yf)
+
+                // Always append exactly one entry per (x,y) so `vertices`/`valid`
+                // stay perfectly aligned with the i = y * resolution + x indexing
+                // used below — appending conditionally caused index-out-of-range
+                // crashes whenever parsing/evaluation failed for a point.
+                vertices.append(SCNVector3(xf, zf ?? 0, yf))
+                valid.append(zf != nil)
+                results["\(x),\(y)"] = zf ?? 0
+            }
+        }
+
+        var indices = [Int32]()
+        for y in 0..<resolution-1 {
+            for x in 0..<resolution-1 {
+                let i0 = y * resolution + x
+                let i1 = i0 + 1
+                let i2 = i0 + resolution
+                let i3 = i0 + resolution + 1
+
+                // ❌ Skip if any corner is invalid
+                if !valid[i0] || !valid[i1] || !valid[i2] || !valid[i3] {
+                    continue
+                }
+
+                // ✅ Add triangles
+                indices.append(contentsOf: [
+                    Int32(i0), Int32(i2), Int32(i1),
+                    Int32(i1), Int32(i2), Int32(i3)
+                ])
+            }
+        }
+
+        let source = SCNGeometrySource(vertices: vertices)
+        let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
+        return SCNGeometry(sources: [source], elements: [element])
+    }
+
+    func setTime(_ newTime: Double) {
+        time = min(max(newTime, GraphAnimator.timeRange.lowerBound), GraphAnimator.timeRange.upperBound)
+        rebuildSurface()
+        onTimeChanged?(time)
+    }
+
+    func play() {
+        guard usesTime, displayLink == nil else { return }
+        lastTimestamp = nil
+        // The proxy keeps CADisplayLink (which retains its target) from retaining
+        // the animator, so dropping the animator stops playback via deinit.
+        let link = CADisplayLink(target: DisplayLinkProxy(self), selector: #selector(DisplayLinkProxy.tick(_:)))
+        link.preferredFramesPerSecond = 30
+        link.add(to: .main, forMode: .commonModes)
+        displayLink = link
+    }
+
+    func pause() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    fileprivate func tick(_ link: CADisplayLink) {
+        defer { lastTimestamp = link.timestamp }
+        guard let last = lastTimestamp else { return }
+        let span = GraphAnimator.timeRange.upperBound - GraphAnimator.timeRange.lowerBound
+        var next = time + (link.timestamp - last) * GraphAnimator.playbackSpeed
+        if next > GraphAnimator.timeRange.upperBound {
+            next -= span
+        }
+        setTime(next)
+    }
+
+    private func rebuildSurface() {
+        guard let graphNode = graphNode else { return }
+        var unused: [String: Float] = [:]
+        let geometry = makeGeometry(results: &unused)
+        geometry.materials = graphNode.geometry?.materials ?? []
+        graphNode.geometry = geometry
+        updateSelectionDotPositions()
+    }
+
+    private func rebuildSelectionDots() {
+        dotNodes.values.forEach { $0.removeFromParentNode() }
+        dotNodes = [:]
+        guard let graphNode = graphNode else { return }
+
+        for indexStr in selectedIndices {
+            let components = indexStr.split(separator: ",")
+            guard components.count == 2, Int(components[0]) != nil, Int(components[1]) != nil else { continue }
+            let dot = SCNSphere(radius: 0.1)
+            dot.firstMaterial?.diffuse.contents = UIColor.systemRed
+            let dotNode = SCNNode(geometry: dot)
+            graphNode.addChildNode(dotNode)
+            dotNodes[indexStr] = dotNode
+        }
+        updateSelectionDotPositions()
+    }
+
+    // Dots are kept and only moved on each frame, rather than recreated.
+    private func updateSelectionDotPositions() {
+        for (indexStr, dotNode) in dotNodes {
+            let components = indexStr.split(separator: ",")
+            guard components.count == 2, let x = Int(components[0]), let y = Int(components[1]) else { continue }
+            let xf = GraphAnimator.coordinate(x)
+            let yf = GraphAnimator.coordinate(y)
+            if let zf = z(x: xf, y: yf) {
+                dotNode.isHidden = false
+                dotNode.position = SCNVector3(xf, zf, yf)
+            } else {
+                dotNode.isHidden = true
+            }
+        }
+    }
+}
+
+private final class DisplayLinkProxy: NSObject {
+    weak var target: GraphAnimator?
+
+    init(_ target: GraphAnimator) {
+        self.target = target
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard let target = target else {
+            link.invalidate()
+            return
+        }
+        target.tick(link)
+    }
+}
+
 struct SceneKitGraphView: UIViewRepresentable {
     var functionExpression: String
+    var animator: GraphAnimator? = nil
     var onDataGenerated: (([String: Float]) -> Void)?
     var selectedIndices: Set<String> = []
-    
+
+    final class Coordinator {
+        let animator: GraphAnimator
+        init(animator: GraphAnimator) {
+            self.animator = animator
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        return Coordinator(animator: animator ?? GraphAnimator(expression: functionExpression))
+    }
+
     func makeUIView(context: Context) -> SCNView {
-            let cs = CalculationService()
-            let service = ASTCalculationService()
+            let animator = context.coordinator.animator
             let scnView = SCNView()
             scnView.scene = SCNScene()
             scnView.allowsCameraControl = true
@@ -43,87 +261,8 @@ struct SceneKitGraphView: UIViewRepresentable {
             
             addAxes(to: scnView.scene!.rootNode)
             
-            let resolution = 51
-            var vertices = [SCNVector3]()
             var results: [String: Float] = [:]
-            var valid = [Bool]()
-            
-            // 元の式を保持
-            let baseExpression = functionExpression
-            
-            
-            
-            for y in 0..<resolution {
-                for x in 0..<resolution {
-                    let xf = Float(x) / Float(resolution - 1) * 10 - 5
-                    let yf = Float(y) / Float(resolution - 1) * 10 - 5
-                    
-                    // 毎回元の式から新しく置換する
-                    var currentExpr = baseExpression
-                        .replacingOccurrences(of: "x", with: "(\(xf))") // 括弧をつけると負の数でも安全
-                        .replacingOccurrences(of: "y", with: "(\(yf))")
-                    
-   
-                    
-                    var zf: Float = 0.0
-                    var isValid = false
-                    do {
-                        let result = try service.evaluate(currentExpr)
-                        if result.isFinite {
-                            zf = Float(result)
-                            // ✅ clamp to [-5, 5] i personally like withough clamp but ..
-                            zf = max(-5.0, min(5.0, zf))
-                            isValid = true
-                        } else {
-                            zf = 0.0 // or skip point
-                        }
-                    } catch {
-                        print("Error evaluating formula:", error)
-                        print("res is nil", "\(x),\(y)")
-                        zf = 0.0 // or skip point
-                    }
-
-                    // Always append exactly one entry per (x,y) so `vertices`/`valid`
-                    // stay perfectly aligned with the i = y * resolution + x indexing
-                    // used below — appending conditionally caused index-out-of-range
-                    // crashes whenever parsing/evaluation failed for a point.
-                    vertices.append(SCNVector3(xf, zf, yf))
-                    valid.append(isValid)
-                    results["\(x),\(y)"] = zf
-                }
-            }
-            
-            var indices = [Int32]()
-            
-            for y in 0..<resolution-1 {
-                for x in 0..<resolution-1 {
-                    let i = y * resolution + x
-                    
-                    let i0 = i
-                    let i1 = i + 1
-                    let i2 = i + resolution
-                    let i3 = i + resolution + 1
-
-                    // Defensive bounds guard: if vertices/valid ever end up shorter
-                    // than resolution*resolution again, skip instead of crashing.
-                    guard i3 < valid.count else { continue }
-
-                    // ❌ Skip if any corner is invalid
-                    if !valid[i0] || !valid[i1] || !valid[i2] || !valid[i3] {
-                        continue
-                    }
-                    
-                    // ✅ Add triangles
-                    indices.append(contentsOf: [
-                        Int32(i0), Int32(i2), Int32(i1),
-                        Int32(i1), Int32(i2), Int32(i3)
-                    ])
-                }
-            }
-            
-            let source = SCNGeometrySource(vertices: vertices)
-            let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-            let geometry = SCNGeometry(sources: [source], elements: [element])
+            let geometry = animator.makeGeometry(results: &results)
             
             let material = SCNMaterial()
             material.diffuse.contents = UIColor.systemCyan.withAlphaComponent(0.8) // 少し透けさせる
@@ -136,17 +275,13 @@ struct SceneKitGraphView: UIViewRepresentable {
             node.name = "GraphNode"
             
             scnView.scene?.rootNode.addChildNode(node)
+            animator.graphNode = node
             
             DispatchQueue.main.async {
                 self.onDataGenerated?(results)
             }
             
-        
-            
             return scnView
-
-    
-
     }
     
     // 軸を追加するヘルパー関数
@@ -224,68 +359,10 @@ struct SceneKitGraphView: UIViewRepresentable {
         }
     }
     
-//    func updateUIView(_ uiView: SCNView, context: Context) {
-//        guard let graphNode = uiView.scene?.rootNode.childNode(withName: "GraphNode", recursively: true),
-//              let geometry = graphNode.geometry else { return }
-//        
-//        graphNode.childNode(withName: "SelectionContainer", recursively: true)?.removeFromParentNode()
-//        
-//        let selectionContainer = SCNNode()
-//        selectionContainer.name = "SelectionContainer"
-//        graphNode.addChildNode(selectionContainer)
-//        
-//        for indexStr in selectedIndices {
-//            let components = indexStr.split(separator: ",")
-//            if components.count == 2, let x = Int(components[0]), let y = Int(components[1]) {
-//                let resolution: Float = 50
-//                let xf = Float(x) / (resolution - 1) * 10 - 5
-//                let yf = Float(y) / (resolution - 1) * 10 - 5
-//                let zf = sin(xf) * cos(yf)
-//                
-//                let dot = SCNSphere(radius: 0.08)
-//                dot.firstMaterial?.diffuse.contents = UIColor.systemRed
-//                let dotNode = SCNNode(geometry: dot)
-//                dotNode.position = SCNVector3(xf, zf, yf)
-//                selectionContainer.addChildNode(dotNode)
-//            }
-//        }
-//    }
+    // Selection dots live in GraphAnimator so they can follow the surface as t moves.
     func updateUIView(_ uiView: SCNView, context: Context) {
-        guard let graphNode = uiView.scene?.rootNode.childNode(withName: "GraphNode", recursively: true) else { return }
-        
-        let cs = CalculationService()
-        let baseExpression = functionExpression
-        
-        graphNode.childNode(withName: "SelectionContainer", recursively: true)?.removeFromParentNode()
-        
-        let selectionContainer = SCNNode()
-        selectionContainer.name = "SelectionContainer"
-        graphNode.addChildNode(selectionContainer)
-        
-        for indexStr in selectedIndices {
-            let components = indexStr.split(separator: ",")
-            if components.count == 2, let x = Int(components[0]), let y = Int(components[1]) {
-                let resolution: Float = 51
-                let xf = Float(x) / (resolution - 1) * 10 - 5
-                let yf = Float(y) / (resolution - 1) * 10 - 5
-                
-                var currentExpr = baseExpression
-                    .replacingOccurrences(of: "x", with: "(\(xf))")
-                    .replacingOccurrences(of: "y", with: "(\(yf))")
-                
-                let res = cs.execute(expression: currentExpr)
-                let zf = Float(Double(res ?? "") ?? 0.0)
-                
-                let dot = SCNSphere(radius: 0.1)
-                dot.firstMaterial?.diffuse.contents = UIColor.systemRed
-                let dotNode = SCNNode(geometry: dot)
-                dotNode.position = SCNVector3(xf, zf, yf)
-                selectionContainer.addChildNode(dotNode)
-            }
-        }
+        context.coordinator.animator.selectedIndices = selectedIndices
     }
-
-
 
 }
 
@@ -308,6 +385,10 @@ struct ContentView: View {
 class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate,UITextFieldDelegate,UITextViewDelegate,MFMailComposeViewControllerDelegate,UICollectionViewDelegateFlowLayout,UIDocumentPickerDelegate,UIGestureRecognizerDelegate{
     
     var hostingController: UIHostingController<SceneKitGraphView>?
+    var graphAnimator: GraphAnimator?
+    weak var graphPlayButton: UIButton?
+    weak var graphTimeSlider: UISlider?
+    weak var graphTimeLabel: UILabel?
     var selectedStrings: Set<String> = []
 
     var idx:Int?
@@ -2291,11 +2372,11 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
     @objc func graphViewAlert(){
         //new graph creation feature
         var title = "3D Graph Visualization"
-        var message = "Enter a function expression (e.g., sin(x) * cos(y))"
+        var message = "Enter a function of x and y (e.g., sin(x) * cos(y)). Add t to animate it (e.g., sin(x - t) * cos(y))"
         var display = "Display"
         var cancel = "Cancel"
         var invalidTitle = "Invalid Input"
-        var invalidMessage = "Expression must contain both x and y."
+        var invalidMessage = "The expression couldn't be read. Use x and y (and optionally t), e.g. sin(x - t) * cos(y)."
         var ok = "OK"
 
         let locationstr = (NSLocale.preferredLanguages[0] as String?)!
@@ -2303,38 +2384,38 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
         if locationstr.contains("fr")
         {
             title = "Visualisation graphique 3D"
-            message = "Entrez une expression de fonction (ex : sin(x) * cos(y))"
+            message = "Entrez une fonction de x et y (ex : sin(x) * cos(y)). Ajoutez t pour l'animer (ex : sin(x - t) * cos(y))"
             display = "Afficher"
             cancel = "Annuler"
             invalidTitle = "Entrée invalide"
-            invalidMessage = "L'expression doit contenir x et y."
+            invalidMessage = "Expression illisible. Utilisez x et y (et éventuellement t), ex : sin(x - t) * cos(y)."
             ok = "OK"
         }else if locationstr.contains("de")
         {
             title = "3D-Grafikvisualisierung"
-            message = "Geben Sie einen Funktionsausdruck ein (z. B. sin(x) * cos(y))"
+            message = "Geben Sie eine Funktion von x und y ein (z. B. sin(x) * cos(y)). Fügen Sie t hinzu, um sie zu animieren (z. B. sin(x - t) * cos(y))"
             display = "Anzeigen"
             cancel = "Abbrechen"
             invalidTitle = "Ungültige Eingabe"
-            invalidMessage = "Der Ausdruck muss sowohl x als auch y enthalten."
+            invalidMessage = "Der Ausdruck konnte nicht gelesen werden. Verwenden Sie x und y (optional t), z. B. sin(x - t) * cos(y)."
             ok = "OK"
         }else if locationstr.contains("da")
         {
             title = "3D-grafvisualisering"
-            message = "Indtast et funktionsudtryk (f.eks. sin(x) * cos(y))"
+            message = "Indtast en funktion af x og y (f.eks. sin(x) * cos(y)). Tilføj t for at animere den (f.eks. sin(x - t) * cos(y))"
             display = "Vis"
             cancel = "Annuller"
             invalidTitle = "Ugyldigt input"
-            invalidMessage = "Udtrykket skal indeholde både x og y."
+            invalidMessage = "Udtrykket kunne ikke læses. Brug x og y (og evt. t), f.eks. sin(x - t) * cos(y)."
             ok = "OK"
         }else if locationstr.contains("es")
         {
             title = "Visualización de gráfico 3D"
-            message = "Introduce una expresión de función (p. ej., sin(x) * cos(y))"
+            message = "Introduce una función de x e y (p. ej., sin(x) * cos(y)). Añade t para animarla (p. ej., sin(x - t) * cos(y))"
             display = "Mostrar"
             cancel = "Cancelar"
             invalidTitle = "Entrada no válida"
-            invalidMessage = "La expresión debe contener tanto x como y."
+            invalidMessage = "No se pudo leer la expresión. Usa x e y (y opcionalmente t), p. ej., sin(x - t) * cos(y)."
             ok = "OK"
         }
 
@@ -2361,7 +2442,7 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
         let showAction = UIAlertAction(title: display, style: .default) { [weak self, weak alert] _ in
             guard let self = self else { return }
             if let expression = alert?.textFields?.first?.text {
-                if expression.contains("x") && expression.contains("y"){
+                if GraphAnimator.isValidExpression(expression) {
                     print("User entered: \(expression)")
                     self.setupGraphView(expression: expression)
                 }else{
@@ -2397,7 +2478,11 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
             self.tcolor = []
             self.bgcolor = []
 
-        let swiftUIView = SceneKitGraphView(functionExpression: expression) { data in
+        self.graphAnimator?.pause()
+        let animator = GraphAnimator(expression: expression)
+        self.graphAnimator = animator
+
+        let swiftUIView = SceneKitGraphView(functionExpression: expression, animator: animator) { data in
                 graphData = data
                 //sort is needed for keeping constistancy
                 for key in data.keys.sorted() {
@@ -2499,6 +2584,7 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
             
             //
             let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            panGesture.delegate = self
             hc.view.addGestureRecognizer(panGesture)
             hc.view.isUserInteractionEnabled = true
 
@@ -2554,6 +2640,10 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
                 expressionLabel.heightAnchor.constraint(equalToConstant: 20)
             ])
 
+            if animator.usesTime {
+                addGraphTimeControls(to: hc.view, above: expressionLabel)
+            }
+
         }
     
     
@@ -2574,8 +2664,99 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
             }
         }
 
+        // ▶︎/❚❚ + t slider + "t = 1.23" readout, only for formulas that use t.
+        func addGraphTimeControls(to container: UIView, above anchorView: UIView) {
+            let playButton = UIButton(type: .system)
+            playButton.setTitle("▶︎", for: .normal)
+            playButton.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+            playButton.setTitleColor(.white, for: .normal)
+            playButton.layer.cornerRadius = 15
+            playButton.translatesAutoresizingMaskIntoConstraints = false
+            playButton.addTarget(self, action: #selector(toggleGraphPlayback), for: .touchUpInside)
+
+            let slider = UISlider()
+            slider.minimumValue = Float(GraphAnimator.timeRange.lowerBound)
+            slider.maximumValue = Float(GraphAnimator.timeRange.upperBound)
+            slider.value = 0
+            slider.translatesAutoresizingMaskIntoConstraints = false
+            slider.addTarget(self, action: #selector(graphTimeSliderChanged(_:)), for: .valueChanged)
+
+            let timeLabel = UILabel()
+            timeLabel.textColor = .white
+            timeLabel.backgroundColor = UIColor.black.withAlphaComponent(0.4)
+            timeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            timeLabel.textAlignment = .center
+            timeLabel.layer.cornerRadius = 4
+            timeLabel.clipsToBounds = true
+            timeLabel.translatesAutoresizingMaskIntoConstraints = false
+
+            container.addSubview(playButton)
+            container.addSubview(slider)
+            container.addSubview(timeLabel)
+
+            NSLayoutConstraint.activate([
+                playButton.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+                playButton.bottomAnchor.constraint(equalTo: anchorView.topAnchor, constant: -8),
+                playButton.widthAnchor.constraint(equalToConstant: 30),
+                playButton.heightAnchor.constraint(equalToConstant: 30),
+
+                slider.leadingAnchor.constraint(equalTo: playButton.trailingAnchor, constant: 8),
+                slider.centerYAnchor.constraint(equalTo: playButton.centerYAnchor),
+                slider.trailingAnchor.constraint(equalTo: timeLabel.leadingAnchor, constant: -8),
+
+                timeLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+                timeLabel.centerYAnchor.constraint(equalTo: playButton.centerYAnchor),
+                timeLabel.widthAnchor.constraint(equalToConstant: 64),
+                timeLabel.heightAnchor.constraint(equalToConstant: 20)
+            ])
+
+            graphPlayButton = playButton
+            graphTimeSlider = slider
+            graphTimeLabel = timeLabel
+            updateGraphTimeLabel(GraphAnimator.timeRange.lowerBound)
+
+            graphAnimator?.onTimeChanged = { [weak self] time in
+                self?.graphTimeSlider?.value = Float(time)
+                self?.updateGraphTimeLabel(time)
+            }
+        }
+
+        func updateGraphTimeLabel(_ time: Double) {
+            graphTimeLabel?.text = String(format: "t = %.2f", time)
+        }
+
+        @objc func toggleGraphPlayback() {
+            guard let animator = graphAnimator else { return }
+            if animator.isPlaying {
+                animator.pause()
+            } else {
+                animator.play()
+            }
+            graphPlayButton?.setTitle(animator.isPlaying ? "❚❚" : "▶︎", for: .normal)
+        }
+
+        // Dragging the slider takes over from playback.
+        @objc func graphTimeSliderChanged(_ slider: UISlider) {
+            guard let animator = graphAnimator else { return }
+            if animator.isPlaying {
+                animator.pause()
+                graphPlayButton?.setTitle("▶︎", for: .normal)
+            }
+            animator.setTime(Double(slider.value))
+        }
+
+        // Keeps the graph overlay's drag-to-move pan from stealing the slider/button touches.
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if gestureRecognizer.view === hostingController?.view, touch.view is UIControl {
+                return false
+            }
+            return true
+        }
+
         @objc func closeGraph() {
             guard let hc = hostingController else { return }
+            graphAnimator?.pause()
+            graphAnimator = nil
 
             UIView.animate(withDuration: 0.3, animations: {
                 hc.view.alpha = 0
@@ -2591,6 +2772,8 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
         // about to leave this screen entirely rather than just closing the graph
         // overlay, where waiting on an animation's completion isn't necessary.
         func tearDownHostingControllerIfPresent() {
+            graphAnimator?.pause()
+            graphAnimator = nil
             guard let hc = hostingController else { return }
             hc.willMove(toParent: nil)
             hc.view.removeFromSuperview()
