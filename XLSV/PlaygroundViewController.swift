@@ -27,8 +27,62 @@ var fontcolorClass2 = colorclass()
 var pasteboard2 = UIPasteboard.general
 
 
-// Owns the parsed formula and the surface mesh for SceneKitGraphView, so the mesh can
-// be rebuilt whenever t changes (play/pause + t slider in PlaygroundViewController).
+// A rectangular grid of values plotted as-is (no fitting): one vertex per value.
+// Either a block of sheet cells, or a 3-column list (X, Y, value) pivoted into a grid.
+// Missing / non-numeric values are nil and leave a hole in the mesh.
+struct SheetDataGrid {
+    let range: String           // e.g. "B2:M20" -- shown under the graph
+    // Grid (item, section) of the first data cell (A = 1, row 1 = 1) when each value
+    // *is* a sheet cell, so selected cells can be marked on the surface. nil for pivots.
+    let sheetOrigin: (column: Int, row: Int)?
+    let columns: Int
+    let rows: Int
+    let values: [Double?]       // row-major, rows * columns
+    let columnLabels: [String]  // header text / column letters / X values
+    let rowLabels: [String]     // header text / row numbers / Y values
+    // Numeric X / Y of each column / row when the pivot's axes are numbers, so uneven
+    // steps (1, 2, 5, 10) are spaced by value rather than evenly. nil = evenly spaced.
+    var columnPositions: [Double]? = nil
+    var rowPositions: [Double]? = nil
+    var axisNames = GraphAxisNames()
+    let minValue: Double
+    let maxValue: Double
+}
+
+// A 3-column list whose X and Y are both numeric but don't fall on a grid (e.g. price,
+// volume, profit per deal) -- drawn as a point cloud.
+struct SheetScatterData {
+    let range: String
+    let xs: [Double]
+    let ys: [Double]
+    let zs: [Double]
+    var axisNames = GraphAxisNames()
+}
+
+struct GraphAxisNames {
+    var x = "X"
+    var y = "Y"
+    var z = "Z"
+}
+
+struct GraphAxisTick {
+    let position: Float
+    let label: String
+}
+
+// Where the three axes meet (0 = centred, as for formulas; -5 = box corner, for data)
+// plus the tick marks along each axis.
+struct GraphAxes {
+    let cross: Float
+    var names = GraphAxisNames()
+    let x: [GraphAxisTick]
+    let y: [GraphAxisTick]
+    let z: [GraphAxisTick]
+}
+
+// Owns the surface mesh for SceneKitGraphView -- either a formula z = f(x, y, t) or a
+// block of sheet data -- so the mesh can be rebuilt whenever t changes (play/pause + t
+// slider in PlaygroundViewController).
 // The formula is parsed once and evaluated with x/y/t bound as variables -- the old
 // approach string-replaced "x"/"y" with numbers, which also mangled function names
 // that contain those letters (exp, max), and would have broken sqrt/tan/atan for "t".
@@ -42,7 +96,11 @@ final class GraphAnimator: NSObject {
 
     private let service = ASTCalculationService()
     private let ast: ASTNode?
+    private let data: SheetDataGrid?
+    private let scatter: SheetScatterData?
     let usesTime: Bool
+    let columns: Int
+    let rows: Int
 
     private(set) var time: Double = 0
     var isPlaying: Bool { displayLink != nil }
@@ -50,6 +108,8 @@ final class GraphAnimator: NSObject {
 
     weak var graphNode: SCNNode?
     private var dotNodes: [String: SCNNode] = [:]
+    // Same "col,row" format as PlaygroundViewController.selectedStrings, which counts
+    // from B2 (where the formula graph writes its values).
     var selectedIndices: Set<String> = [] {
         didSet {
             if selectedIndices != oldValue { rebuildSelectionDots() }
@@ -63,9 +123,35 @@ final class GraphAnimator: NSObject {
         let parser = ASTCalculationService()
         let parsed = try? parser.parseExpressionStrict(expression)
         ast = parsed
+        data = nil
+        scatter = nil
         usesTime = parsed.map { parser.variableNames(in: $0).contains("t") } ?? false
+        columns = GraphAnimator.resolution
+        rows = GraphAnimator.resolution
         super.init()
     }
+
+    init(data: SheetDataGrid) {
+        ast = nil
+        self.data = data
+        scatter = nil
+        usesTime = false
+        columns = data.columns
+        rows = data.rows
+        super.init()
+    }
+
+    init(scatter: SheetScatterData) {
+        ast = nil
+        data = nil
+        self.scatter = scatter
+        usesTime = false
+        columns = 0
+        rows = 0
+        super.init()
+    }
+
+    var isScatter: Bool { scatter != nil }
 
     deinit {
         displayLink?.invalidate()
@@ -79,26 +165,95 @@ final class GraphAnimator: NSObject {
         return names.contains("x") && names.contains("y") && names.isSubset(of: allowedVariables)
     }
 
-    static func coordinate(_ index: Int) -> Float {
-        return Float(index) / Float(resolution - 1) * 10 - 5
+    func xCoordinate(_ column: Int) -> Float {
+        if let positions = data?.columnPositions {
+            return GraphAnimator.scaled(positions[column], positions.min() ?? 0, positions.max() ?? 0)
+        }
+        return columns > 1 ? Float(column) / Float(columns - 1) * 10 - 5 : 0
     }
 
-    // nil when the formula can't be evaluated at this point (domain error etc.)
-    func z(x: Float, y: Float) -> Float? {
+    func yCoordinate(_ row: Int) -> Float {
+        if let positions = data?.rowPositions {
+            return GraphAnimator.scaled(positions[row], positions.min() ?? 0, positions.max() ?? 0)
+        }
+        return rows > 1 ? Float(row) / Float(rows - 1) * 10 - 5 : 0
+    }
+
+    // min...max -> -5...5 (0 when there's no spread)
+    static func scaled(_ value: Double, _ minValue: Double, _ maxValue: Double) -> Float {
+        let span = maxValue - minValue
+        return span > 0 ? Float((value - minValue) / span * 10 - 5) : 0
+    }
+
+    // Labels for an axis scaled from min...max, at the same 5 spots as the z axis.
+    static func valueTicks(_ minValue: Double, _ maxValue: Double) -> [GraphAxisTick] {
+        return [-5, -2.5, 0, 2.5, 5].map { (position: Float) -> GraphAxisTick in
+            var value = minValue + Double((position + 5) / 10) * (maxValue - minValue)
+            // the midpoint of -0.9952...0.9965 is 0.0006, which should just read 0
+            if abs(value) < abs(maxValue - minValue) * 1e-3 { value = 0 }
+            return GraphAxisTick(position: position, label: GraphAnimator.compactNumber(value))
+        }
+    }
+
+    // Height of grid point (column, row), or nil for a hole (domain error, blank cell...).
+    func z(column: Int, row: Int) -> Float? {
+        if let data = data {
+            guard let value = data.values[row * columns + column] else { return nil }
+            // Data is scaled to fill -5...5; the z tick labels show the real values.
+            return GraphAnimator.scaled(value, data.minValue, data.maxValue)
+        }
         guard let ast = ast,
-              let result = try? service.evaluate(ast, variables: ["x": Double(x), "y": Double(y), "t": time]),
+              let result = try? service.evaluate(ast, variables: ["x": Double(xCoordinate(column)), "y": Double(yCoordinate(row)), "t": time]),
               result.isFinite else { return nil }
         // ✅ clamp to [-5, 5] i personally like withough clamp but ..
         return max(-5.0, min(5.0, Float(result)))
     }
 
+    func axes() -> GraphAxes {
+        if let scatter = scatter {
+            var axes = GraphAxes(cross: -5,
+                                 x: GraphAnimator.valueTicks(scatter.xs.min() ?? 0, scatter.xs.max() ?? 0),
+                                 y: GraphAnimator.valueTicks(scatter.ys.min() ?? 0, scatter.ys.max() ?? 0),
+                                 z: GraphAnimator.valueTicks(scatter.zs.min() ?? 0, scatter.zs.max() ?? 0))
+            axes.names = scatter.axisNames
+            return axes
+        }
+        guard let data = data else {
+            let ticks = stride(from: -5, through: 5, by: 1).filter { $0 != 0 }.map {
+                GraphAxisTick(position: Float($0), label: "\($0)")
+            }
+            return GraphAxes(cross: 0, x: ticks, y: ticks, z: ticks)
+        }
+
+        // At most ~10 labels per axis so wide blocks stay readable.
+        func ticks(count: Int, labels: [String], coordinate: (Int) -> Float) -> [GraphAxisTick] {
+            let step = max(1, Int((Double(count) / 10).rounded(.up)))
+            return stride(from: 0, to: count, by: step).map {
+                GraphAxisTick(position: coordinate($0), label: String(labels[$0].prefix(8)))
+            }
+        }
+        var axes = GraphAxes(cross: -5,
+                             x: ticks(count: columns, labels: data.columnLabels, coordinate: xCoordinate),
+                             y: ticks(count: rows, labels: data.rowLabels, coordinate: yCoordinate),
+                             z: GraphAnimator.valueTicks(data.minValue, data.maxValue))
+        axes.names = data.axisNames
+        return axes
+    }
+
+    static func compactNumber(_ value: Double) -> String {
+        let magnitude = abs(value)
+        if magnitude >= 1_000_000_000 { return String(format: "%.3gB", value / 1_000_000_000) }
+        if magnitude >= 1_000_000 { return String(format: "%.3gM", value / 1_000_000) }
+        if magnitude >= 10_000 { return String(format: "%.3gk", value / 1_000) }
+        return String(format: "%.4g", value)
+    }
+
     // One "x,y" entry per grid point at the current t (0 where invalid), like makeGeometry's.
     func surfaceValues() -> [String: Float] {
-        let resolution = GraphAnimator.resolution
         var results: [String: Float] = [:]
-        for y in 0..<resolution {
-            for x in 0..<resolution {
-                results["\(x),\(y)"] = z(x: GraphAnimator.coordinate(x), y: GraphAnimator.coordinate(y)) ?? 0
+        for y in 0..<rows {
+            for x in 0..<columns {
+                results["\(x),\(y)"] = z(column: x, row: y) ?? 0
             }
         }
         return results
@@ -106,35 +261,35 @@ final class GraphAnimator: NSObject {
 
     // `results` gets one "x,y" entry per grid point (0 where invalid), as before.
     func makeGeometry(results: inout [String: Float]) -> SCNGeometry {
-        let resolution = GraphAnimator.resolution
+        if let scatter = scatter {
+            return makePointCloud(scatter)
+        }
         var vertices = [SCNVector3]()
         var valid = [Bool]()
-        vertices.reserveCapacity(resolution * resolution)
-        valid.reserveCapacity(resolution * resolution)
+        vertices.reserveCapacity(columns * rows)
+        valid.reserveCapacity(columns * rows)
 
-        for y in 0..<resolution {
-            for x in 0..<resolution {
-                let xf = GraphAnimator.coordinate(x)
-                let yf = GraphAnimator.coordinate(y)
-                let zf = z(x: xf, y: yf)
+        for y in 0..<rows {
+            for x in 0..<columns {
+                let zf = z(column: x, row: y)
 
                 // Always append exactly one entry per (x,y) so `vertices`/`valid`
-                // stay perfectly aligned with the i = y * resolution + x indexing
+                // stay perfectly aligned with the i = y * columns + x indexing
                 // used below — appending conditionally caused index-out-of-range
                 // crashes whenever parsing/evaluation failed for a point.
-                vertices.append(SCNVector3(xf, zf ?? 0, yf))
+                vertices.append(SCNVector3(xCoordinate(x), zf ?? 0, yCoordinate(y)))
                 valid.append(zf != nil)
                 results["\(x),\(y)"] = zf ?? 0
             }
         }
 
         var indices = [Int32]()
-        for y in 0..<resolution-1 {
-            for x in 0..<resolution-1 {
-                let i0 = y * resolution + x
+        for y in 0..<rows-1 {
+            for x in 0..<columns-1 {
+                let i0 = y * columns + x
                 let i1 = i0 + 1
-                let i2 = i0 + resolution
-                let i3 = i0 + resolution + 1
+                let i2 = i0 + columns
+                let i3 = i0 + columns + 1
 
                 // ❌ Skip if any corner is invalid
                 if !valid[i0] || !valid[i1] || !valid[i2] || !valid[i3] {
@@ -151,6 +306,26 @@ final class GraphAnimator: NSObject {
 
         let source = SCNGeometrySource(vertices: vertices)
         let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
+        return SCNGeometry(sources: [source], elements: [element])
+    }
+
+    // One point per record, each axis scaled to -5...5 independently.
+    private func makePointCloud(_ scatter: SheetScatterData) -> SCNGeometry {
+        let xRange = (scatter.xs.min() ?? 0, scatter.xs.max() ?? 0)
+        let yRange = (scatter.ys.min() ?? 0, scatter.ys.max() ?? 0)
+        let zRange = (scatter.zs.min() ?? 0, scatter.zs.max() ?? 0)
+        var vertices = [SCNVector3]()
+        vertices.reserveCapacity(scatter.xs.count)
+        for i in 0..<scatter.xs.count {
+            vertices.append(SCNVector3(GraphAnimator.scaled(scatter.xs[i], xRange.0, xRange.1),
+                                       GraphAnimator.scaled(scatter.zs[i], zRange.0, zRange.1),
+                                       GraphAnimator.scaled(scatter.ys[i], yRange.0, yRange.1)))
+        }
+        let source = SCNGeometrySource(vertices: vertices)
+        let element = SCNGeometryElement(indices: (0..<Int32(vertices.count)).map { $0 }, primitiveType: .point)
+        element.pointSize = 0.15
+        element.minimumPointScreenSpaceRadius = 3
+        element.maximumPointScreenSpaceRadius = 8
         return SCNGeometry(sources: [source], elements: [element])
     }
 
@@ -202,8 +377,7 @@ final class GraphAnimator: NSObject {
         guard let graphNode = graphNode else { return }
 
         for indexStr in selectedIndices {
-            let components = indexStr.split(separator: ",")
-            guard components.count == 2, Int(components[0]) != nil, Int(components[1]) != nil else { continue }
+            guard gridPoint(forSelection: indexStr) != nil else { continue }
             let dot = SCNSphere(radius: 0.1)
             dot.firstMaterial?.diffuse.contents = UIColor.systemRed
             let dotNode = SCNNode(geometry: dot)
@@ -213,16 +387,28 @@ final class GraphAnimator: NSObject {
         updateSelectionDotPositions()
     }
 
+    // selectedStrings counts from B2; a data plot's block can start anywhere.
+    private func gridPoint(forSelection indexStr: String) -> (column: Int, row: Int)? {
+        let components = indexStr.split(separator: ",")
+        guard components.count == 2, var x = Int(components[0]), var y = Int(components[1]) else { return nil }
+        if scatter != nil { return nil }
+        if let data = data {
+            // pivoted values aren't sheet cells, so there's nothing to mark
+            guard let origin = data.sheetOrigin else { return nil }
+            x += 2 - origin.column
+            y += 2 - origin.row
+        }
+        guard (0..<columns).contains(x), (0..<rows).contains(y) else { return nil }
+        return (x, y)
+    }
+
     // Dots are kept and only moved on each frame, rather than recreated.
     private func updateSelectionDotPositions() {
         for (indexStr, dotNode) in dotNodes {
-            let components = indexStr.split(separator: ",")
-            guard components.count == 2, let x = Int(components[0]), let y = Int(components[1]) else { continue }
-            let xf = GraphAnimator.coordinate(x)
-            let yf = GraphAnimator.coordinate(y)
-            if let zf = z(x: xf, y: yf) {
+            guard let point = gridPoint(forSelection: indexStr) else { continue }
+            if let zf = z(column: point.column, row: point.row) {
                 dotNode.isHidden = false
-                dotNode.position = SCNVector3(xf, zf, yf)
+                dotNode.position = SCNVector3(xCoordinate(point.column), zf, yCoordinate(point.row))
             } else {
                 dotNode.isHidden = true
             }
@@ -271,7 +457,7 @@ struct SceneKitGraphView: UIViewRepresentable {
             scnView.autoenablesDefaultLighting = true
             scnView.backgroundColor = .clear
             
-            addAxes(to: scnView.scene!.rootNode)
+            addAxes(to: scnView.scene!.rootNode, axes: animator.axes())
             
             var results: [String: Float] = [:]
             let geometry = animator.makeGeometry(results: &results)
@@ -280,6 +466,11 @@ struct SceneKitGraphView: UIViewRepresentable {
             material.diffuse.contents = UIColor.systemCyan.withAlphaComponent(0.8) // 少し透けさせる
             material.specular.contents = UIColor(white: 0.2, alpha: 0.8)
             material.isDoubleSided = true
+            if animator.isScatter {
+                // points have no meaningful normals to light
+                material.lightingModel = .constant
+                material.diffuse.contents = UIColor.systemOrange
+            }
             geometry.materials = [material]
             
             let node = SCNNode(geometry: geometry)
@@ -297,7 +488,7 @@ struct SceneKitGraphView: UIViewRepresentable {
     }
     
     // 軸を追加するヘルパー関数
-    private func addAxes(to rootNode: SCNNode) {
+    private func addAxes(to rootNode: SCNNode, axes: GraphAxes) {
         let axisLength: Float = 10.0
         let radius: CGFloat = 0.02
         let tickLength: CGFloat = 0.025
@@ -320,54 +511,55 @@ struct SceneKitGraphView: UIViewRepresentable {
             rootNode.addChildNode(node)
         }
 
-        // すべて原点 (0,0,0) を中心に配置
-        let center = SCNVector3(0, 0, 0)
+        // Formulas: axes cross at the origin. Data: they run along the box's edges
+        // (cross = -5) so they don't cut through the surface.
+        let c = axes.cross
 
         // X軸 (赤)
         let xNode = SCNNode(geometry: SCNCylinder(radius: radius, height: CGFloat(axisLength)))
         xNode.geometry?.firstMaterial?.diffuse.contents = UIColor.red
         xNode.eulerAngles.z = Float.pi / 2
-        xNode.position = center
+        xNode.position = SCNVector3(0, c, c)
         rootNode.addChildNode(xNode)
-        createText("X", color: .red, pos: SCNVector3(5.5, 0, 0), size: 0.5)
+        createText(axes.names.x, color: .red, pos: SCNVector3(5.5, c, c), size: 0.5)
 
         // Z軸 (緑: 高さ) -> SceneKitのY方向
         let zNode = SCNNode(geometry: SCNCylinder(radius: radius, height: CGFloat(axisLength)))
         zNode.geometry?.firstMaterial?.diffuse.contents = UIColor.green
-        zNode.position = center
+        zNode.position = SCNVector3(c, 0, c)
         rootNode.addChildNode(zNode)
-        createText("Z", color: .green, pos: SCNVector3(0, 5.5, 0), size: 0.5)
+        createText(axes.names.z, color: .green, pos: SCNVector3(c, 5.5, c), size: 0.5)
 
         // Y軸 (青: 奥行き) -> SceneKitのZ方向
         let yNode = SCNNode(geometry: SCNCylinder(radius: radius, height: CGFloat(axisLength)))
         yNode.geometry?.firstMaterial?.diffuse.contents = UIColor.blue
         yNode.eulerAngles.x = Float.pi / 2
-        yNode.position = center
+        yNode.position = SCNVector3(c, c, 0)
         rootNode.addChildNode(yNode)
-        createText("Y", color: .blue, pos: SCNVector3(0, 0, 5.5), size: 0.5)
+        createText(axes.names.y, color: .blue, pos: SCNVector3(c, c, 5.5), size: 0.5)
 
-        // 目盛りループ
-        for i in stride(from: -5, through: 5, by: 1) {
-            if i == 0 { continue }
-            let val = Float(i)
-            
-            // X軸
+        // 目盛り
+        for tick in axes.x {
             let xTick = SCNNode(geometry: SCNBox(width: CGFloat(tickLength), height: 0.2, length: 0.05, chamferRadius: 0))
-            xTick.position = SCNVector3(val, 0, 0)
+            xTick.position = SCNVector3(tick.position, c, c)
             rootNode.addChildNode(xTick)
-            createText("\(i)", color: .red, pos: SCNVector3(val, -0.4, 0))
-            
-            // Z軸 (高さ)
-            let zTick = SCNNode(geometry: SCNBox(width: 0.2, height: CGFloat(tickLength), length: 0.05, chamferRadius: 0))
-            zTick.position = SCNVector3(0, val, 0)
-            rootNode.addChildNode(zTick)
-            createText("\(i)", color: .green, pos: SCNVector3(-0.6, val, 0))
+            createText(tick.label, color: .red, pos: SCNVector3(tick.position, c - 0.4, c))
+        }
 
-            // Y軸 (奥行き)
+        // Z軸 (高さ)
+        for tick in axes.z {
+            let zTick = SCNNode(geometry: SCNBox(width: 0.2, height: CGFloat(tickLength), length: 0.05, chamferRadius: 0))
+            zTick.position = SCNVector3(c, tick.position, c)
+            rootNode.addChildNode(zTick)
+            createText(tick.label, color: .green, pos: SCNVector3(c - 0.6, tick.position, c))
+        }
+
+        // Y軸 (奥行き)
+        for tick in axes.y {
             let yTick = SCNNode(geometry: SCNBox(width: 0.05, height: 0.2, length: CGFloat(tickLength), chamferRadius: 0))
-            yTick.position = SCNVector3(0, 0, val)
+            yTick.position = SCNVector3(c, c, tick.position)
             rootNode.addChildNode(yTick)
-            createText("\(i)", color: .blue, pos: SCNVector3(0, -0.4, val))
+            createText(tick.label, color: .blue, pos: SCNVector3(c, c - 0.4, tick.position))
         }
     }
     
@@ -2385,11 +2577,11 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
     @objc func graphViewAlert(){
         //new graph creation feature
         var title = "3D Graph Visualization"
-        var message = "Enter a function of x and y (e.g., sin(x) * cos(y)). Add t to animate it (e.g., sin(x - t) * cos(y))"
+        var message = "Enter a function of x and y (e.g., sin(x) * cos(y)). Add t to animate it (e.g., sin(x - t) * cos(y)), or enter a cell range (e.g., B2:M20) to plot sheet data."
         var display = "Display"
         var cancel = "Cancel"
         var invalidTitle = "Invalid Input"
-        var invalidMessage = "The expression couldn't be read. Use x and y (and optionally t), e.g. sin(x - t) * cos(y)."
+        var invalidMessage = "The expression couldn't be read. Use x and y (and optionally t), e.g. sin(x - t) * cos(y). A cell range needs at least 2×2 cells with numbers, e.g. B2:M20."
         var ok = "OK"
 
         let locationstr = (NSLocale.preferredLanguages[0] as String?)!
@@ -2397,38 +2589,38 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
         if locationstr.contains("fr")
         {
             title = "Visualisation graphique 3D"
-            message = "Entrez une fonction de x et y (ex : sin(x) * cos(y)). Ajoutez t pour l'animer (ex : sin(x - t) * cos(y))"
+            message = "Entrez une fonction de x et y (ex : sin(x) * cos(y)). Ajoutez t pour l'animer (ex : sin(x - t) * cos(y)), ou saisissez une plage de cellules (ex : B2:M20) pour tracer les données de la feuille."
             display = "Afficher"
             cancel = "Annuler"
             invalidTitle = "Entrée invalide"
-            invalidMessage = "Expression illisible. Utilisez x et y (et éventuellement t), ex : sin(x - t) * cos(y)."
+            invalidMessage = "Expression illisible. Utilisez x et y (et éventuellement t), ex : sin(x - t) * cos(y). Une plage doit contenir au moins 2×2 cellules avec des nombres, ex : B2:M20."
             ok = "OK"
         }else if locationstr.contains("de")
         {
             title = "3D-Grafikvisualisierung"
-            message = "Geben Sie eine Funktion von x und y ein (z. B. sin(x) * cos(y)). Fügen Sie t hinzu, um sie zu animieren (z. B. sin(x - t) * cos(y))"
+            message = "Geben Sie eine Funktion von x und y ein (z. B. sin(x) * cos(y)). Fügen Sie t hinzu, um sie zu animieren (z. B. sin(x - t) * cos(y)), oder einen Zellbereich (z. B. B2:M20), um Tabellendaten darzustellen."
             display = "Anzeigen"
             cancel = "Abbrechen"
             invalidTitle = "Ungültige Eingabe"
-            invalidMessage = "Der Ausdruck konnte nicht gelesen werden. Verwenden Sie x und y (optional t), z. B. sin(x - t) * cos(y)."
+            invalidMessage = "Der Ausdruck konnte nicht gelesen werden. Verwenden Sie x und y (optional t), z. B. sin(x - t) * cos(y). Ein Zellbereich braucht mindestens 2×2 Zellen mit Zahlen, z. B. B2:M20."
             ok = "OK"
         }else if locationstr.contains("da")
         {
             title = "3D-grafvisualisering"
-            message = "Indtast en funktion af x og y (f.eks. sin(x) * cos(y)). Tilføj t for at animere den (f.eks. sin(x - t) * cos(y))"
+            message = "Indtast en funktion af x og y (f.eks. sin(x) * cos(y)). Tilføj t for at animere den (f.eks. sin(x - t) * cos(y)), eller et celleområde (f.eks. B2:M20) for at plotte arkets data."
             display = "Vis"
             cancel = "Annuller"
             invalidTitle = "Ugyldigt input"
-            invalidMessage = "Udtrykket kunne ikke læses. Brug x og y (og evt. t), f.eks. sin(x - t) * cos(y)."
+            invalidMessage = "Udtrykket kunne ikke læses. Brug x og y (og evt. t), f.eks. sin(x - t) * cos(y). Et celleområde skal have mindst 2×2 celler med tal, f.eks. B2:M20."
             ok = "OK"
         }else if locationstr.contains("es")
         {
             title = "Visualización de gráfico 3D"
-            message = "Introduce una función de x e y (p. ej., sin(x) * cos(y)). Añade t para animarla (p. ej., sin(x - t) * cos(y))"
+            message = "Introduce una función de x e y (p. ej., sin(x) * cos(y)). Añade t para animarla (p. ej., sin(x - t) * cos(y)), o un rango de celdas (p. ej., B2:M20) para graficar los datos de la hoja."
             display = "Mostrar"
             cancel = "Cancelar"
             invalidTitle = "Entrada no válida"
-            invalidMessage = "No se pudo leer la expresión. Usa x e y (y opcionalmente t), p. ej., sin(x - t) * cos(y)."
+            invalidMessage = "No se pudo leer la expresión. Usa x e y (y opcionalmente t), p. ej., sin(x - t) * cos(y). Un rango necesita al menos 2×2 celdas con números, p. ej., B2:M20."
             ok = "OK"
         }
 
@@ -2438,9 +2630,12 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
             preferredStyle: .alert
         )
 
+        let selectedRange = selectedRangeText()
         alert.addTextField { textField in
             textField.placeholder = "sin(x) * cos(y)"
-            textField.text = "sin(x) * cos(y)"
+            textField.text = selectedRange ?? "sin(x) * cos(y)"
+            textField.autocapitalizationType = .none
+            textField.autocorrectionType = .no
         }
 
         // [weak self, weak alert] -- capturing `alert` itself (to read its own text
@@ -2452,22 +2647,32 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
         // runs on every viewDidAppear, this alone was enough to leak the whole
         // PlaygroundViewController on every single open, independent of the
         // navigation-level fixes elsewhere.
+        let showError: () -> Void = { [weak self] in
+            let errorAlert = UIAlertController(
+                    title: invalidTitle,
+                    message: invalidMessage,
+                    preferredStyle: .alert
+                )
+                errorAlert.addAction(UIAlertAction(title: ok, style: .default) { [weak self] _ in
+                    self?.graphViewAlert()
+                })
+                self?.present(errorAlert, animated: true)
+        }
+
         let showAction = UIAlertAction(title: display, style: .default) { [weak self, weak alert] _ in
             guard let self = self else { return }
             if let expression = alert?.textFields?.first?.text {
-                if GraphAnimator.isValidExpression(expression) {
+                let range = self.parseCellRange(expression)
+                if let range = range, range.lastColumn - range.firstColumn == 2 {
+                    // 3 columns could be a narrow grid or an X / Y / value list -- ask.
+                    self.askGridOrList(range: range, showError: showError)
+                } else if let range = range, let data = self.makeSheetDataGrid(range: range) {
+                    self.setupDataGraphView(animator: GraphAnimator(data: data), title: data.range)
+                } else if range == nil && GraphAnimator.isValidExpression(expression) {
                     print("User entered: \(expression)")
                     self.setupGraphView(expression: expression)
                 }else{
-                    let errorAlert = UIAlertController(
-                            title: invalidTitle,
-                            message: invalidMessage,
-                            preferredStyle: .alert
-                        )
-                        errorAlert.addAction(UIAlertAction(title: ok, style: .default) { [weak self] _ in
-                            self?.graphViewAlert()
-                        })
-                        self.present(errorAlert, animated: true)
+                    showError()
                 }
             }
         }
@@ -2481,6 +2686,68 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
     }
     
  
+    func askGridOrList(range: (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int), showError: @escaping () -> Void) {
+        var title = "How is this data laid out?"
+        var message = "Grid: the cells are the values.\nList: one record per row — X, Y, value."
+        var grid = "Grid"
+        var listSum = "List (sum duplicates)"
+        var listAverage = "List (average duplicates)"
+        var cancel = "Cancel"
+
+        let locationstr = (NSLocale.preferredLanguages[0] as String?)!
+        if locationstr.contains("fr") {
+            title = "Comment ces données sont-elles organisées ?"
+            message = "Grille : les cellules sont les valeurs.\nListe : un enregistrement par ligne — X, Y, valeur."
+            grid = "Grille"
+            listSum = "Liste (additionner les doublons)"
+            listAverage = "Liste (moyenne des doublons)"
+            cancel = "Annuler"
+        } else if locationstr.contains("de") {
+            title = "Wie sind diese Daten aufgebaut?"
+            message = "Raster: Die Zellen sind die Werte.\nListe: ein Datensatz pro Zeile — X, Y, Wert."
+            grid = "Raster"
+            listSum = "Liste (Duplikate summieren)"
+            listAverage = "Liste (Duplikate mitteln)"
+            cancel = "Abbrechen"
+        } else if locationstr.contains("da") {
+            title = "Hvordan er dataene opstillet?"
+            message = "Gitter: cellerne er værdierne.\nListe: én post pr. række — X, Y, værdi."
+            grid = "Gitter"
+            listSum = "Liste (summér dubletter)"
+            listAverage = "Liste (gennemsnit af dubletter)"
+            cancel = "Annuller"
+        } else if locationstr.contains("es") {
+            title = "¿Cómo están organizados estos datos?"
+            message = "Cuadrícula: las celdas son los valores.\nLista: un registro por fila — X, Y, valor."
+            grid = "Cuadrícula"
+            listSum = "Lista (sumar duplicados)"
+            listAverage = "Lista (promediar duplicados)"
+            cancel = "Cancelar"
+        }
+
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: grid, style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            if let data = self.makeSheetDataGrid(range: range) {
+                self.setupDataGraphView(animator: GraphAnimator(data: data), title: data.range)
+            } else {
+                showError()
+            }
+        })
+        for average in [false, true] {
+            alert.addAction(UIAlertAction(title: average ? listAverage : listSum, style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                if let animator = self.makeSheetListAnimator(range: range, average: average) {
+                    self.setupDataGraphView(animator: animator, title: self.rangeText(range))
+                } else {
+                    showError()
+                }
+            })
+        }
+        alert.addAction(UIAlertAction(title: cancel, style: .cancel, handler: nil))
+        present(alert, animated: true, completion: nil)
+    }
+
     func setupGraphView(expression:String) {
             var graphData: [String: Float] = [:]
             self.content = [] // クラスのプロパティを初期化
@@ -2491,7 +2758,7 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
             self.tcolor = []
             self.bgcolor = []
 
-        self.graphAnimator?.pause()
+        tearDownHostingControllerIfPresent()
         let animator = GraphAnimator(expression: expression)
         self.graphAnimator = animator
         self.graphExpression = expression
@@ -2581,7 +2848,24 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
                 self.myCollectionView.reloadData()
                 
             }
-            
+
+            presentGraphOverlay(swiftUIView, title: expression, animator: animator)
+        }
+
+    // Plots a block of existing sheet cells as-is. Unlike setupGraphView this never
+    // writes to the sheet.
+    func setupDataGraphView(animator: GraphAnimator, title: String) {
+        tearDownHostingControllerIfPresent()
+        self.graphAnimator = animator
+        self.graphExpression = nil
+
+        let swiftUIView = SceneKitGraphView(functionExpression: title, animator: animator, onDataGenerated: nil)
+        presentGraphOverlay(swiftUIView, title: title, animator: animator)
+    }
+
+    // Shared by the formula and sheet-data graphs: the draggable overlay with its
+    // close button, caption, and (for formulas using t) the playback controls.
+    func presentGraphOverlay(_ swiftUIView: SceneKitGraphView, title: String, animator: GraphAnimator) {
             let hc = UIHostingController(rootView: swiftUIView)
             self.hostingController = hc
 
@@ -2636,7 +2920,7 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
         
             // 1. ラベルの作成
             let expressionLabel = UILabel()
-            expressionLabel.text = expression // 渡されている数式を入れる
+            expressionLabel.text = title // 数式 or セル範囲
             expressionLabel.textColor = .white
             expressionLabel.backgroundColor = UIColor.black.withAlphaComponent(0.4) // 背景を少し暗くして読みやすく
             expressionLabel.font = .systemFont(ofSize: 12, weight: .medium)
@@ -2754,6 +3038,221 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
 
         @objc func graphTimeSliderReleased(_ slider: UISlider) {
             refreshGridFromGraph()
+        }
+
+        // "B2:M20" -> grid (item, section) bounds, A = 1 / row 1 = 1. nil if it isn't a range.
+        func parseCellRange(_ text: String) -> (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int)? {
+            let cleaned = text.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "$", with: "").uppercased()
+            let pattern = "^([A-Z]{1,3})([0-9]+):([A-Z]{1,3})([0-9]+)$"
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)),
+                  match.numberOfRanges == 5 else { return nil }
+            func group(_ i: Int) -> String {
+                return Range(match.range(at: i), in: cleaned).map { String(cleaned[$0]) } ?? ""
+            }
+            let c1 = excelColumnToIndex(group(1)), c2 = excelColumnToIndex(group(3))
+            guard let r1 = Int(group(2)), let r2 = Int(group(4)), r1 > 0, r2 > 0 else { return nil }
+            return (min(c1, c2), min(r1, r2), max(c1, c2), max(r1, r2))
+        }
+
+        // Bounding range of the current multi-cell selection, to prefill the graph prompt.
+        func selectedRangeText() -> String? {
+            let cells = tempRangeSelected.filter { $0.item > 0 && $0.section > 0 }
+            guard cells.count > 1,
+                  let minCol = cells.map({ $0.item }).min(), let maxCol = cells.map({ $0.item }).max(),
+                  let minRow = cells.map({ $0.section }).min(), let maxRow = cells.map({ $0.section }).max(),
+                  minCol != maxCol, minRow != maxRow else { return nil }
+            return "\(indexToExcelColumn(minCol))\(minRow):\(indexToExcelColumn(maxCol))\(maxRow)"
+        }
+
+        // Reads the block's displayed values (formula results where there are formulas).
+        // A first row / first column with no numbers but some text is taken as labels.
+        // nil if what's left can't make at least one 2×2 patch of surface.
+        func makeSheetDataGrid(range selectedRange: (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int)) -> SheetDataGrid? {
+            let maxSide = 200
+            // Selections are often generous (B2:C200 over 51 filled rows); the blank
+            // margin would otherwise squeeze the real data into one corner of the box.
+            guard (selectedRange.lastColumn - selectedRange.firstColumn + 1) * (selectedRange.lastRow - selectedRange.firstRow + 1) <= 1_000_000,
+                  let (range, raw) = trimEmptyEdges(selectedRange, readSheetBlock(selectedRange)) else { return nil }
+            var columns = range.lastColumn - range.firstColumn + 1
+            var rows = range.lastRow - range.firstRow + 1
+            guard columns >= 2, rows >= 2, columns <= maxSide + 1, rows <= maxSide + 1 else { return nil }
+
+            let numbers = raw.map { $0.map(sheetNumber) }
+
+            let hasHeaderRow = (1..<columns).allSatisfy { numbers[0][$0] == nil } && (1..<columns).contains { !raw[0][$0].isEmpty }
+            let hasHeaderColumn = (1..<rows).allSatisfy { numbers[$0][0] == nil } && (1..<rows).contains { !raw[$0][0].isEmpty }
+            let rowOffset = hasHeaderRow ? 1 : 0
+            let columnOffset = hasHeaderColumn ? 1 : 0
+            columns -= columnOffset
+            rows -= rowOffset
+            guard columns >= 2, rows >= 2, columns <= maxSide, rows <= maxSide else { return nil }
+
+            var values: [Double?] = []
+            for r in 0..<rows {
+                for c in 0..<columns {
+                    values.append(numbers[r + rowOffset][c + columnOffset])
+                }
+            }
+            let hasPatch = (0..<rows-1).contains { r in
+                (0..<columns-1).contains { c in
+                    values[r * columns + c] != nil && values[r * columns + c + 1] != nil &&
+                    values[(r + 1) * columns + c] != nil && values[(r + 1) * columns + c + 1] != nil
+                }
+            }
+            let present = values.compactMap { $0 }
+            guard hasPatch, let minValue = present.min(), let maxValue = present.max() else { return nil }
+
+            let firstDataColumn = range.firstColumn + columnOffset
+            let firstDataRow = range.firstRow + rowOffset
+            let columnLabels = (0..<columns).map { c -> String in
+                hasHeaderRow ? raw[0][c + columnOffset] : indexToExcelColumn(firstDataColumn + c)
+            }
+            let rowLabels = (0..<rows).map { r -> String in
+                hasHeaderColumn ? raw[r + rowOffset][0] : String(firstDataRow + r)
+            }
+
+            return SheetDataGrid(range: rangeText(range),
+                                 sheetOrigin: (firstDataColumn, firstDataRow),
+                                 columns: columns, rows: rows, values: values,
+                                 columnLabels: columnLabels, rowLabels: rowLabels,
+                                 minValue: minValue, maxValue: maxValue)
+        }
+
+        // Drops blank rows/columns around the block. nil if it's entirely blank.
+        func trimEmptyEdges(_ range: (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int), _ block: [[String]]) -> ((firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int), [[String]])? {
+            var range = range
+            var raw = block
+            while let last = raw.last, last.allSatisfy({ $0.isEmpty }) { raw.removeLast(); range.lastRow -= 1 }
+            while let first = raw.first, first.allSatisfy({ $0.isEmpty }) { raw.removeFirst(); range.firstRow += 1 }
+            guard !raw.isEmpty else { return nil }
+            while raw[0].count > 1, raw.allSatisfy({ $0.last!.isEmpty }) {
+                raw = raw.map { Array($0.dropLast()) }
+                range.lastColumn -= 1
+            }
+            while raw[0].count > 1, raw.allSatisfy({ $0.first!.isEmpty }) {
+                raw = raw.map { Array($0.dropFirst()) }
+                range.firstColumn += 1
+            }
+            return (range, raw)
+        }
+
+        func rangeText(_ range: (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int)) -> String {
+            return "\(indexToExcelColumn(range.firstColumn))\(range.firstRow):\(indexToExcelColumn(range.lastColumn))\(range.lastRow)"
+        }
+
+        // Displayed text of every cell in the block, [row][column], trimmed ("" if empty).
+        // Formula cells give their calculated result.
+        func readSheetBlock(_ range: (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int)) -> [[String]] {
+            var contentIndex: [String: Int] = [:]
+            for (i, loc) in location.enumerated() { contentIndex[loc] = i }
+            var formulaIndex: [String: Int] = [:]
+            for (i, loc) in f_location.enumerated() { formulaIndex[loc] = i }
+
+            func text(_ column: Int, _ row: Int) -> String {
+                let loc = "\(column),\(row)"
+                if let i = formulaIndex[loc], i < f_calculated.count {
+                    return f_calculated[i].trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if let i = contentIndex[loc], i < content.count {
+                    return content[i].trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return ""
+            }
+            return (range.firstRow...range.lastRow).map { r in
+                (range.firstColumn...range.lastColumn).map { c in text(c, r) }
+            }
+        }
+
+        // "1,234" / "$12.50" -> number; nil for text, blanks, "Error" etc.
+        func sheetNumber(_ text: String) -> Double? {
+            var cleaned = text.replacingOccurrences(of: ",", with: "")
+            if let first = cleaned.first, "$¥€£".contains(first) { cleaned.removeFirst() }
+            guard let value = Double(cleaned), value.isFinite else { return nil }
+            return value
+        }
+
+        // A 3-column list (X, Y, value), one record per row, optionally under a header row.
+        // Text or repeating X/Y values are pivoted into a grid (duplicates summed or
+        // averaged, like a pivot table); numeric X/Y that don't line up on a grid become a
+        // point cloud. nil if there's nothing plottable.
+        func makeSheetListAnimator(range: (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int), average: Bool) -> GraphAnimator? {
+            let maxSide = 200
+            let maxPoints = 10_000
+            var raw = readSheetBlock(range)
+            guard raw.first?.count == 3 else { return nil }
+
+            var names = GraphAxisNames()
+            if let header = raw.first, sheetNumber(header[2]) == nil, !header[2].isEmpty {
+                names = GraphAxisNames(x: String(header[0].prefix(12)), y: String(header[1].prefix(12)), z: String(header[2].prefix(12)))
+                raw.removeFirst()
+            }
+
+            let records = raw.compactMap { row -> (x: String, y: String, z: Double)? in
+                guard !row[0].isEmpty, !row[1].isEmpty, let z = sheetNumber(row[2]) else { return nil }
+                return (row[0], row[1], z)
+            }
+            guard records.count >= 3, records.count <= maxPoints else { return nil }
+
+            let xNumbers = records.compactMap { sheetNumber($0.x) }
+            let yNumbers = records.compactMap { sheetNumber($0.y) }
+            let xNumeric = xNumbers.count == records.count
+            let yNumeric = yNumbers.count == records.count
+
+            // Distinct axis values: numbers sorted ascending, text in first-seen order (so
+            // Jan, Feb, Mar stay in sheet order). Keyed by value so "1" and "1.0" merge.
+            func axisKeys(_ texts: [String], numeric: Bool) -> (keys: [String], index: [String: Int]) {
+                var keys: [String] = []
+                var index: [String: Int] = [:]
+                let normalized = numeric ? texts.map { String(sheetNumber($0)!) } : texts
+                let ordered = numeric ? Array(Set(normalized)).sorted { Double($0)! < Double($1)! } : normalized
+                for key in ordered where index[key] == nil {
+                    index[key] = keys.count
+                    keys.append(key)
+                }
+                return (keys, index)
+            }
+            let xAxis = axisKeys(records.map { $0.x }, numeric: xNumeric)
+            let yAxis = axisKeys(records.map { $0.y }, numeric: yNumeric)
+            func xKey(_ text: String) -> String { return xNumeric ? String(sheetNumber(text)!) : text }
+            func yKey(_ text: String) -> String { return yNumeric ? String(sheetNumber(text)!) : text }
+
+            let columns = xAxis.keys.count
+            let rows = yAxis.keys.count
+            var sums = [Double](repeating: 0, count: columns * rows)
+            var counts = [Int](repeating: 0, count: columns * rows)
+            for record in records {
+                let i = yAxis.index[yKey(record.y)]! * columns + xAxis.index[xKey(record.x)]!
+                sums[i] += record.z
+                counts[i] += 1
+            }
+            let filled = counts.filter { $0 > 0 }.count
+
+            // Numeric X and Y that mostly don't share values (each deal has its own price
+            // and volume) can't be pivoted into a sensible grid.
+            let scatterLike = xNumeric && yNumeric && (columns > maxSide || rows > maxSide || Double(filled) < 0.5 * Double(columns * rows))
+            if scatterLike {
+                return GraphAnimator(scatter: SheetScatterData(range: rangeText(range),
+                                                               xs: xNumbers, ys: yNumbers, zs: records.map { $0.z },
+                                                               axisNames: names))
+            }
+
+            guard columns >= 2, rows >= 2, columns <= maxSide, rows <= maxSide else { return nil }
+            let values: [Double?] = (0..<columns * rows).map { i in
+                counts[i] == 0 ? nil : (average ? sums[i] / Double(counts[i]) : sums[i])
+            }
+            let present = values.compactMap { $0 }
+            guard let minValue = present.min(), let maxValue = present.max() else { return nil }
+
+            var grid = SheetDataGrid(range: rangeText(range), sheetOrigin: nil,
+                                     columns: columns, rows: rows, values: values,
+                                     columnLabels: xAxis.keys.map { xNumeric ? GraphAnimator.compactNumber(Double($0)!) : $0 },
+                                     rowLabels: yAxis.keys.map { yNumeric ? GraphAnimator.compactNumber(Double($0)!) : $0 },
+                                     minValue: minValue, maxValue: maxValue)
+            if xNumeric { grid.columnPositions = xAxis.keys.map { Double($0)! } }
+            if yNumeric { grid.rowPositions = yAxis.keys.map { Double($0)! } }
+            grid.axisNames = names
+            return GraphAnimator(data: grid)
         }
 
         // A1 holds the formula; for animated ones it also records which t the grid shows.
