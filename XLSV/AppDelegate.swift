@@ -154,6 +154,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var fontItalics = [Bool]()
     var fontUnderlines = [Bool]()
     var fontStrikes = [Bool]()
+    var fontNames = [String]()   // <font><name val>, "" when absent
     // Fill table, indexed by fillId (position in <fills>) -- only solid-pattern fills
     // resolve to a color; others are left as "".
     var fillColors = [String]()

@@ -176,15 +176,16 @@ final class StyleTableEditor {
     /// Returns an xf index that renders `baseXf`'s appearance with the given
     /// overrides applied. `textColorHex`/`bgColorHex` are "#RRGGBB" (or nil = keep);
     /// `fontSize` is a point size (or nil = keep); `bold`/`italic` are nil = keep.
+    /// `fontName` is an xlsx font name ("Arial"), nil = keep.
     /// Creates <font>/<fill>/<xf> entries as needed. Returns `baseXf` unchanged if
     /// nothing actually differs.
     func styleIndex(baseXf: Int, textColorHex: String?, bgColorHex: String?, fontSize: Double?,
-                    bold: Bool? = nil, italic: Bool? = nil) -> Int {
+                    bold: Bool? = nil, italic: Bool? = nil, fontName: String? = nil) -> Int {
         let safeBase = (baseXf >= 0 && baseXf < xfs.count) ? baseXf : 0
         let base = xfs[safeBase]
 
         var targetFontId = base.fontId
-        if textColorHex != nil || fontSize != nil || bold != nil || italic != nil {
+        if textColorHex != nil || fontSize != nil || bold != nil || italic != nil || fontName != nil {
             var font = (base.fontId >= 0 && base.fontId < fonts.count) ? fonts[base.fontId] : (fonts.first ?? FontSpec())
             if let hex = textColorHex, let argb = StyleTableEditor.argb(fromHex: hex) {
                 font.colorRgb = argb
@@ -196,6 +197,13 @@ final class StyleTableEditor {
             }
             if let bold = bold { font.bold = bold }
             if let italic = italic { font.italic = italic }
+            if let fontName = fontName, fontName != font.name {
+                font.name = fontName
+                // <scheme val="minor"/> makes Excel render the theme font and ignore
+                // <name>, and <family> is a hint for the *old* face -- drop both.
+                font.scheme = nil
+                font.family = nil
+            }
             targetFontId = findOrAppendFont(font)
         }
 
