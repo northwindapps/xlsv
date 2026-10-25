@@ -91,6 +91,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     // not currently rendered anywhere else.
     var cellBold = [String]()
     var cellItalic = [String]()
+    var cellFontName = [String]()   // xlsx <font><name val>, "" = system font
     var cellUnderline = [String]()
     var cellStrike = [String]()
     var cellBorderLeftStyle = [String]()
@@ -335,6 +336,12 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     var selectingColor = "black"
     var selectingSize = 10
     var selectingBgColor = "white"
+    // Font picker's last pick this run -- see ViewController's copy.
+    var selectingFontRow: Int?
+    var stickyFontName: String? {
+        guard let row = selectingFontRow else { return nil }
+        return CellFontCatalog.entries[row].xlsxName
+    }
     
     //isExcelFile?
     var isExcel = false
@@ -537,18 +544,29 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     // formula cell is always italicized and cellForItemAt re-requests the same handful
     // of (size, bold, italic) combinations for every cell that scrolls into view.
     private static var fontCache: [FontCacheKey: UIFont] = [:]
-    private struct FontCacheKey: Hashable { let size: CGFloat; let bold: Bool; let italic: Bool }
+    private struct FontCacheKey: Hashable { let size: CGFloat; let bold: Bool; let italic: Bool; let name: String }
 
-    func cellFont(size: CGFloat, bold: Bool, italic: Bool) -> UIFont {
-        let key = FontCacheKey(size: size, bold: bold, italic: italic)
+    func cellFont(size: CGFloat, bold: Bool, italic: Bool, name: String = "") -> UIFont {
+        let key = FontCacheKey(size: size, bold: bold, italic: italic, name: name)
         if let cached = FileFillViewController.fontCache[key] { return cached }
-        let font = FileFillViewController.makeCellFont(size: size, bold: bold, italic: italic)
+        let font = FileFillViewController.makeCellFont(size: size, bold: bold, italic: italic, name: name)
         FileFillViewController.fontCache[key] = font
         return font
     }
 
-    private static func makeCellFont(size: CGFloat, bold: Bool, italic: Bool) -> UIFont {
-        let base = bold ? UIFont.boldSystemFont(ofSize: size) : UIFont.systemFont(ofSize: size)
+    // A named family (xlsx <font><name>) goes through UIFontDescriptor's .family;
+    // .traitBold on a real family is reliable, and stays regular if it has no bold face.
+    private static func makeCellFont(size: CGFloat, bold: Bool, italic: Bool, name: String) -> UIFont {
+        let base: UIFont
+        if let family = CellFontCatalog.iosFamily(forXlsxName: name) {
+            var descriptor = UIFontDescriptor(fontAttributes: [.family: family])
+            if bold, let boldDescriptor = descriptor.withSymbolicTraits(.traitBold) {
+                descriptor = boldDescriptor
+            }
+            base = UIFont(descriptor: descriptor, size: size)
+        } else {
+            base = bold ? UIFont.boldSystemFont(ofSize: size) : UIFont.systemFont(ofSize: size)
+        }
         guard italic else { return base }
         let slantedDescriptor = base.fontDescriptor.withMatrix(FileFillViewController.syntheticItalicMatrix)
         return UIFont(descriptor: slantedDescriptor, size: size)
@@ -571,6 +589,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
 
         cellBold = [String](repeating: "0", count: location.count)
         cellItalic = [String](repeating: "0", count: location.count)
+        cellFontName = [String](repeating: "", count: location.count)
         cellUnderline = [String](repeating: "0", count: location.count)
         cellStrike = [String](repeating: "0", count: location.count)
         cellBorderLeftStyle = [String](repeating: "", count: location.count)
@@ -610,6 +629,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                 }
                 cellBold[i] = appd.fontBolds[fontId] ? "1" : "0"
                 cellItalic[i] = appd.fontItalics[fontId] ? "1" : "0"
+                if fontId < appd.fontNames.count { cellFontName[i] = appd.fontNames[fontId] }
                 cellUnderline[i] = appd.fontUnderlines[fontId] ? "1" : "0"
                 cellStrike[i] = appd.fontStrikes[fontId] ? "1" : "0"
                 if cellBold[i] == "1" { debugWithBold += 1 }
@@ -857,6 +877,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                 let notFunc = content[i]
                 let isBold = i < cellBold.count && cellBold[i] == "1"
                 let isItalic = i < cellItalic.count && cellItalic[i] == "1"
+                let fontName = i < cellFontName.count ? cellFontName[i] : ""
                 if let idx = fLocationIndex(for: key) {
                     if f_calculated.count-1 < idx{
                         cell.label2?.text = "error"
@@ -866,18 +887,18 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                     let fl: CGFloat = CGFloat((textsize[i] as NSString).doubleValue)
                     // Formula cells are always italicized regardless of xlsx style,
                     // to visually flag them as computed -- xlsx bold still applies.
-                    cell.label2?.font = cellFont(size: fl, bold: isBold, italic: true)
+                    cell.label2?.font = cellFont(size: fl, bold: isBold, italic: true, name: fontName)
                     cell.label2?.textAlignment = .right
 
                 }else if Double(notFunc) != nil {
                     cell.label2?.text = notFunc
                     let fl: CGFloat = CGFloat((textsize[i] as NSString).doubleValue)
-                    cell.label2?.font = cellFont(size: fl, bold: isBold, italic: isItalic)
+                    cell.label2?.font = cellFont(size: fl, bold: isBold, italic: isItalic, name: fontName)
                     cell.label2?.textAlignment = .right
                 }else{
                     cell.label2?.text = notFunc
                     let fl: CGFloat = CGFloat((textsize[i] as NSString).doubleValue)
-                    cell.label2?.font = cellFont(size: fl, bold: isBold, italic: isItalic)
+                    cell.label2?.font = cellFont(size: fl, bold: isBold, italic: isItalic, name: fontName)
                     cell.label2?.textAlignment = .left
                 }
 
@@ -1835,6 +1856,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             } else {
                 cellBold.removeAll()
                 cellItalic.removeAll()
+                cellFontName.removeAll()
                 cellUnderline.removeAll()
                 cellStrike.removeAll()
                 cellBorderLeftStyle.removeAll()
@@ -5264,6 +5286,12 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         panel.formatBackButton.addTarget(self, action: #selector(formatbackaction(_:)), for: .touchUpInside)
         panel.sizeslider.addTarget(self, action: #selector(sliderValueChanged(_:)), for: .valueChanged)
         panel.normalBoldItalicselector?.addTarget(self, action: #selector(boldItalicChanged(_:)), for: .valueChanged)
+        if let picker = panel.fonttypeselector {
+            picker.isHidden = false
+            picker.dataSource = panel.fontPickerSource
+            picker.delegate = panel.fontPickerSource
+            panel.fontPickerSource.onSelect = { [weak self] row in self?.fontFamilyChanged(row: row) }
+        }
 
         let colorButtons: [(UIButton?, Selector)] = [
             (panel.color1, #selector(c1(_:))), (panel.color2, #selector(c2(_:))),
@@ -5292,9 +5320,44 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                 panel.normalBoldItalicselector?.selectedSegmentIndex = 0
             }
         }
+        // The picker shows the font last picked this run; before any pick, the
+        // cursor cell's own font.
+        if let row = selectingFontRow {
+            panel.fonttypeselector?.selectRow(row, inComponent: 0, animated: false)
+        } else if let i = location.index(of: cursor) {
+            let name = i < cellFontName.count ? cellFontName[i] : ""
+            let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+            let isDefaultFont = name.caseInsensitiveCompare(appd.fontNames.first ?? "") == .orderedSame
+            panel.fonttypeselector?.selectRow(isDefaultFont ? 0 : CellFontCatalog.row(forXlsxName: name),
+                                              inComponent: 0, animated: false)
+        }
 
         Fview = panel
         view.addSubview(panel)
+    }
+
+    // Font-family picker -- see ViewController's copy ("Default" = the
+    // workbook's fonts[0]; CSV is preview only).
+    func fontFamilyChanged(row: Int) {
+        selectingFontRow = row
+        let entry = CellFontCatalog.entries[row]
+        let IP = cursor
+        guard !IP.isEmpty else { return }
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        let defaultName = appd.fontNames.first.flatMap { $0.isEmpty ? nil : $0 } ?? "Calibri"
+        let xlsxName = entry.xlsxName ?? (isExcel ? defaultName : "")
+
+        let i = ensureRenderSlot(cursorKey: IP, excelRef: isExcel ? getIndexlabelForExcel() : IP)
+        while cellFontName.count <= i { cellFontName.append("") }
+        cellFontName[i] = xlsxName
+
+        if isExcel {
+            pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: getIndexlabelForExcel(),
+                                       fontName: xlsxName)
+            updateUnsavedDataReminderVisibility()
+        }
+
+        myCollectionView.reloadData()
     }
 
     // Normal / Bold / Italic segmented control -- see ViewController's copy.
@@ -6734,6 +6797,9 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             // real xlsx write only happens at Export/Save
             // (flushPendingXlsxChangesIfNeeded).
             pendingXlsxChanges.record(sheetIndex: appd.wsSheetIndex, cellId: cellId, content: element, calculatedValue: calculated)
+            if let name = stickyFontName, !element.isEmpty {
+                pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: cellId, fontName: name)
+            }
             updateUnsavedDataReminderVisibility()
         }
         return true
@@ -7423,6 +7489,10 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                     recalculateAfterEdit(index: newIndex, posKey: IPd)
                 }
 
+            }
+            if let name = stickyFontName, let i = locationIndex(for: IPd) {
+                while cellFontName.count <= i { cellFontName.append("") }
+                cellFontName[i] = name
             }
         }else{
             if let i = locationIndex(for: IPd) {
