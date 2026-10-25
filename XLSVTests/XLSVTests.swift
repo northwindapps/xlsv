@@ -82,6 +82,27 @@ final class XLSVTests: XCTestCase {
         XCTAssertTrue(XMLValidator().validateXML(xmlString: out))
     }
 
+    func testStyleEditorFontNameDropsSchemeAndFamily() throws {
+        let editor = try XCTUnwrap(StyleTableEditor(stylesXML: sampleStylesXML))
+        let idx = editor.styleIndex(baseXf: 0, textColorHex: nil, bgColorHex: nil, fontSize: nil,
+                                    fontName: "Arial")
+        XCTAssertTrue(editor.didChange)
+        XCTAssertEqual(idx, 2)
+        let out = editor.serializedXML()
+        // <scheme val="minor"/> would make Excel ignore <name> and render the theme font.
+        XCTAssertTrue(out.contains("<font><sz val=\"11\"/><color theme=\"1\"/><name val=\"Arial\"/></font>"))
+        XCTAssertTrue(out.contains("<fonts count=\"3\">"))
+        XCTAssertTrue(XMLValidator().validateXML(xmlString: out))
+    }
+
+    func testStyleEditorSameFontNameIsNoOp() throws {
+        let editor = try XCTUnwrap(StyleTableEditor(stylesXML: sampleStylesXML))
+        let idx = editor.styleIndex(baseXf: 0, textColorHex: nil, bgColorHex: nil, fontSize: nil,
+                                    fontName: "Calibri")
+        XCTAssertFalse(editor.didChange, "re-picking the cell's current font must keep its scheme font")
+        XCTAssertEqual(idx, 0)
+    }
+
     func testStyleEditorNoOpWhenNothingChanges() throws {
         let editor = try XCTUnwrap(StyleTableEditor(stylesXML: sampleStylesXML))
         let idx = editor.styleIndex(baseXf: 1, textColorHex: nil, bgColorHex: nil, fontSize: nil)

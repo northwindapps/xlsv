@@ -313,6 +313,7 @@ class Service {
                     var fontItalics = [Bool]()
                     var fontUnderlines = [Bool]()
                     var fontStrikes = [Bool]()
+                    var fontNames = [String]()
                     if let fontsSection = xml.children.first!.children.first(where: { $0.element?.name == "fonts" }) {
                         for fontChild in fontsSection.children {
                             var size = ""
@@ -321,6 +322,7 @@ class Service {
                             var italic = false
                             var underline = false
                             var strike = false
+                            var name = ""
                             for prop in fontChild.children {
                                 switch prop.element?.name {
                                 case "sz":
@@ -343,6 +345,8 @@ class Service {
                                     underline = (prop.element?.allAttributes["val"]?.text ?? "single") != "none"
                                 case "strike":
                                     strike = (prop.element?.allAttributes["val"]?.text ?? "1") != "0"
+                                case "name":
+                                    name = prop.element?.allAttributes["val"]?.text ?? ""
                                 default:
                                     break
                                 }
@@ -353,6 +357,7 @@ class Service {
                             fontItalics.append(italic)
                             fontUnderlines.append(underline)
                             fontStrikes.append(strike)
+                            fontNames.append(name)
                         }
                     }
 
@@ -411,6 +416,7 @@ class Service {
                     appd.fontItalics = fontItalics
                     appd.fontUnderlines = fontUnderlines
                     appd.fontStrikes = fontStrikes
+                    appd.fontNames = fontNames
                     appd.fillColors = fillColors
 
                     return xmlString
@@ -3015,7 +3021,8 @@ class Service {
                                                   bgColorHex: delta.fillColorHex,
                                                   fontSize: delta.fontSize,
                                                   bold: delta.bold,
-                                                  italic: delta.italic)
+                                                  italic: delta.italic,
+                                                  fontName: delta.fontName)
                     styleOverridesBySheet[key.sheetIndex, default: [:]][key.cellId] = newXf
                 }
                 if editor.didChange {

@@ -177,7 +177,10 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     // cellSizeSlicer -- the storyboard has no entry point for it. See
     // installFormatPanelButton() / openFormatView().
     var formatPanelButton: UIButton?
-    var aiPanelButton: UIButton?
+    // Inline cellSizeSlicer is hidden and opened from a 🔍 popup instead --
+    // mirror of ViewController's installCellSizePopupButton/toggleCellSizePopup.
+    var cellSizePopupButton: UIButton?
+    var cellSizePopup: UIView?
     var datainputview :Datainputview!
     let speechInputHelper = SpeechInputHelper()
     var Hintview:Hint!
@@ -3001,6 +3004,9 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         #if !targetEnvironment(macCatalyst)
         let doubleTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTapToOpenCellSizePatch(_:)))
         doubleTapGesture.numberOfTapsRequired = 2
+        // Don't hold single-tap selection back ~0.35s waiting on a second tap
+        // -- see the same recognizer in ViewController.
+        doubleTapGesture.delaysTouchesEnded = false
         myCollectionView.addGestureRecognizer(doubleTapGesture)
         #endif
 
@@ -3008,8 +3014,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         cellSizeSlicer.addTarget(self, action: #selector(cellSizeSliderChanged(_:)), for: .valueChanged)
         cellSizeSlicer.addTarget(self, action: #selector(cellSizeSliderReleased(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         configureCellSizeSlider()
+        installCellSizePopupButton()
         installFormatPanelButton()
-        installAIPanelButton()
 
         let isJapanese = (NSLocale.preferredLanguages.first ?? "en").hasPrefix("ja")
         unsavedDataReiminderBUtton.setTitle(isJapanese ? "未保存" : "Unsaved", for: .normal)
@@ -5056,8 +5062,76 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
 
     @objc func cellSizeSliderReleased(_ slider: UISlider) {
         myCollectionView.isUserInteractionEnabled = true
+        cellSizeSlicer.value = slider.value
         applyGlobalCellSizeSliderValue(slider.value)
         saveAsLocalJson(filename: "csv_sheet1")
+    }
+
+    private func installCellSizePopupButton() {
+        guard cellSizePopupButton == nil, let bar = cellSizeSlicer.superview else { return }
+        // Hidden, not removed: its storyboard constraints still anchor the
+        // rest of the row (and the 🎨 button) to this spot.
+        cellSizeSlicer.isHidden = true
+        let button = UIButton(type: .system)
+        button.setTitle("🔍", for: .normal)
+        button.titleLabel?.font = .systemFont(ofSize: 17)
+        button.accessibilityLabel = PanelStrings.cellSize
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.addTarget(self, action: #selector(toggleCellSizePopup), for: .touchUpInside)
+        bar.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.trailingAnchor.constraint(equalTo: cellSizeSlicer.trailingAnchor),
+            button.centerYAnchor.constraint(equalTo: cellSizeSlicer.centerYAnchor),
+            button.widthAnchor.constraint(equalToConstant: 34),
+            button.heightAnchor.constraint(equalToConstant: 30)
+        ])
+        bar.bringSubview(toFront: button)
+        cellSizePopupButton = button
+    }
+
+    @objc func toggleCellSizePopup() {
+        if let open = cellSizePopup {
+            open.removeFromSuperview()
+            cellSizePopup = nil
+            return
+        }
+        let width = min(320, view.bounds.width - 16)
+        let panel = UIView(frame: CGRect(x: (view.bounds.width - width) / 2,
+                                         y: max(8, min(90, view.bounds.height - 120)),
+                                         width: width, height: 96))
+        panel.backgroundColor = .white
+        panel.layer.borderWidth = 1
+        panel.layer.borderColor = UIColor(white: 0.8, alpha: 1).cgColor
+        panel.layer.cornerRadius = 8
+
+        let title = UILabel(frame: CGRect(x: 12, y: 8, width: width - 64, height: 24))
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        title.textColor = .black
+        let titleText = PanelStrings.cellSize
+        title.text = "\(titleText): \(Int(cellSizeSlicer.value))"
+        panel.addSubview(title)
+
+        let close = UIButton(type: .system)
+        close.frame = CGRect(x: width - 48, y: 4, width: 44, height: 32)
+        close.setTitle("✕", for: .normal)
+        close.addTarget(self, action: #selector(toggleCellSizePopup), for: .touchUpInside)
+        panel.addSubview(close)
+
+        let slider = UISlider(frame: CGRect(x: 12, y: 44, width: width - 24, height: 40))
+        slider.minimumValue = cellSizeSlicer.minimumValue
+        slider.maximumValue = cellSizeSlicer.maximumValue
+        slider.value = cellSizeSlicer.value
+        slider.addTarget(self, action: #selector(cellSizeSliderTouchDown(_:)), for: .touchDown)
+        slider.addTarget(self, action: #selector(cellSizeSliderReleased(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        // Live readout only -- the grid still resizes once, on release.
+        slider.addAction(UIAction { [weak title, weak slider] _ in
+            guard let slider = slider else { return }
+            title?.text = "\(titleText): \(Int(slider.value))"
+        }, for: .valueChanged)
+        panel.addSubview(slider)
+
+        view.addSubview(panel)
+        cellSizePopup = panel
     }
 
 //    func numberviewopen() {
@@ -5147,7 +5221,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         let button = UIButton(type: .system)
         button.setTitle("🎨", for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: 17)
-        button.accessibilityLabel = "Cell format"
+        button.accessibilityLabel = PanelStrings.cellFormat
         button.translatesAutoresizingMaskIntoConstraints = false
         button.addTarget(self, action: #selector(openFormatView), for: .touchUpInside)
         bar.addSubview(button)
@@ -5161,28 +5235,6 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         formatPanelButton = button
     }
 
-    // "Ask AI about this sheet" entry point, immediately right of the 🎨 button.
-    private func installAIPanelButton() {
-        guard aiPanelButton == nil, let bar = cellSizeSlicer.superview else { return }
-        let button = UIButton(type: .system)
-        button.setTitle("🤖", for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: 17)
-        button.accessibilityLabel = "Ask AI"
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.addTarget(self, action: #selector(openAIChat), for: .touchUpInside)
-        bar.addSubview(button)
-        let leftAnchor = formatPanelButton?.trailingAnchor ?? cellSizeSlicer.trailingAnchor
-        NSLayoutConstraint.activate([
-            button.leadingAnchor.constraint(equalTo: leftAnchor, constant: 8),
-            button.centerYAnchor.constraint(equalTo: cellSizeSlicer.centerYAnchor),
-            button.widthAnchor.constraint(equalToConstant: 34),
-            button.heightAnchor.constraint(equalToConstant: 30)
-        ])
-        bar.bringSubview(toFront: button)
-        aiPanelButton = button
-    }
-
-    @objc func openAIChat() { presentAIChat() }
 
     @objc func openFormatView() {
         guard !cursor.isEmpty else {

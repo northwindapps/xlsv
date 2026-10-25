@@ -114,6 +114,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     // not currently rendered anywhere else.
     var cellBold = [String]()
     var cellItalic = [String]()
+    var cellFontName = [String]()   // xlsx <font><name val>, "" = system font
     var cellUnderline = [String]()
     var cellStrike = [String]()
     var cellBorderLeftStyle = [String]()
@@ -331,7 +332,12 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     // to the right of cellSizeSlicer -- there was no entry point for the panel in
     // the storyboard. See installFormatPanelButton() / openFormatView().
     var formatPanelButton: UIButton?
-    var aiPanelButton: UIButton?
+    // The storyboard's inline cellSizeSlicer got squeezed to nothing once 🎨 and
+    // Unsaved joined its row, so it's hidden and opened from this 🔍 button as a
+    // popup instead. cellSizeSlicer stays the value store -- see
+    // installCellSizePopupButton() / toggleCellSizePopup().
+    var cellSizePopupButton: UIButton?
+    var cellSizePopup: UIView?
     var datainputview :Datainputview!
     // Dedicated panel for voice dictation -- created once on first use,
     // then just shown/hidden together with datainputview afterward (see
@@ -393,6 +399,14 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     var selectingColor = "black"
     var selectingSize = 10
     var selectingBgColor = "white"
+    // Last row picked in the format panel's font picker, kept for this run only.
+    // While it names a font (not "Default"), every cell typed into afterwards
+    // gets that font too -- see storeInput / excelEntry.
+    var selectingFontRow: Int?
+    var stickyFontName: String? {
+        guard let row = selectingFontRow else { return nil }
+        return CellFontCatalog.entries[row].xlsxName
+    }
     
     //isExcelFile?
     var isExcel = false
@@ -600,8 +614,21 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     // the actual glyphs, so it slants Latin and CJK text alike.
     private static let syntheticItalicMatrix = CGAffineTransform(a: 1, b: 0, c: CGFloat(tan(14.0 * Double.pi / 180)), d: 1, tx: 0, ty: 0)
 
-    func cellFont(size: CGFloat, bold: Bool, italic: Bool) -> UIFont {
-        let base = bold ? UIFont.boldSystemFont(ofSize: size) : UIFont.systemFont(ofSize: size)
+    //
+    // A named family (xlsx <font><name>) goes through UIFontDescriptor's .family so
+    // the regular face is picked; .traitBold on a real (non-dynamic) family is
+    // reliable, and stays regular if the family has no bold face.
+    func cellFont(size: CGFloat, bold: Bool, italic: Bool, name: String = "") -> UIFont {
+        let base: UIFont
+        if let family = CellFontCatalog.iosFamily(forXlsxName: name) {
+            var descriptor = UIFontDescriptor(fontAttributes: [.family: family])
+            if bold, let boldDescriptor = descriptor.withSymbolicTraits(.traitBold) {
+                descriptor = boldDescriptor
+            }
+            base = UIFont(descriptor: descriptor, size: size)
+        } else {
+            base = bold ? UIFont.boldSystemFont(ofSize: size) : UIFont.systemFont(ofSize: size)
+        }
         guard italic else { return base }
         let slantedDescriptor = base.fontDescriptor.withMatrix(ViewController.syntheticItalicMatrix)
         return UIFont(descriptor: slantedDescriptor, size: size)
@@ -624,6 +651,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
 
         cellBold = [String](repeating: "0", count: location.count)
         cellItalic = [String](repeating: "0", count: location.count)
+        cellFontName = [String](repeating: "", count: location.count)
         cellUnderline = [String](repeating: "0", count: location.count)
         cellStrike = [String](repeating: "0", count: location.count)
         cellBorderLeftStyle = [String](repeating: "", count: location.count)
@@ -663,6 +691,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 }
                 cellBold[i] = appd.fontBolds[fontId] ? "1" : "0"
                 cellItalic[i] = appd.fontItalics[fontId] ? "1" : "0"
+                if fontId < appd.fontNames.count { cellFontName[i] = appd.fontNames[fontId] }
                 cellUnderline[i] = appd.fontUnderlines[fontId] ? "1" : "0"
                 cellStrike[i] = appd.fontStrikes[fontId] ? "1" : "0"
                 if cellBold[i] == "1" { debugWithBold += 1 }
@@ -905,6 +934,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 let notFunc = content[i]
                 let isBold = i < cellBold.count && cellBold[i] == "1"
                 let isItalic = i < cellItalic.count && cellItalic[i] == "1"
+                let fontName = i < cellFontName.count ? cellFontName[i] : ""
                 if let idx = fLocationIndex(for: key) {
                     if f_calculated.count-1 < idx{
                         cell.label2?.text = "error"
@@ -914,18 +944,18 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                     let fl: CGFloat = CGFloat((textsize[i] as NSString).doubleValue)
                     // Formula cells are always italicized regardless of xlsx style,
                     // to visually flag them as computed -- xlsx bold still applies.
-                    cell.label2?.font = cellFont(size: fl, bold: isBold, italic: true)
+                    cell.label2?.font = cellFont(size: fl, bold: isBold, italic: true, name: fontName)
                     cell.label2?.textAlignment = .right
 
                 }else if Double(notFunc) != nil {
                     cell.label2?.text = notFunc
                     let fl: CGFloat = CGFloat((textsize[i] as NSString).doubleValue)
-                    cell.label2?.font = cellFont(size: fl, bold: isBold, italic: isItalic)
+                    cell.label2?.font = cellFont(size: fl, bold: isBold, italic: isItalic, name: fontName)
                     cell.label2?.textAlignment = .right
                 }else{
                     cell.label2?.text = notFunc
                     let fl: CGFloat = CGFloat((textsize[i] as NSString).doubleValue)
-                    cell.label2?.font = cellFont(size: fl, bold: isBold, italic: isItalic)
+                    cell.label2?.font = cellFont(size: fl, bold: isBold, italic: isItalic, name: fontName)
                     cell.label2?.textAlignment = .left
                 }
 
@@ -1873,6 +1903,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             } else {
                 cellBold.removeAll()
                 cellItalic.removeAll()
+                cellFontName.removeAll()
                 cellUnderline.removeAll()
                 cellStrike.removeAll()
                 cellBorderLeftStyle.removeAll()
@@ -3047,6 +3078,12 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         // panel for whichever cell was tapped.
         let doubleTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTapToOpenCellSizePatch(_:)))
         doubleTapGesture.numberOfTapsRequired = 2
+        // By default the window holds every touch-up back from the collection
+        // view until this recognizer gives up on a second tap (~0.35s), which
+        // made every single-tap cell selection lag by that much. The first tap
+        // selects immediately instead; a completed double-tap still cancels the
+        // second tap's touches (cancelsTouchesInView), so it doesn't re-select.
+        doubleTapGesture.delaysTouchesEnded = false
         myCollectionView.addGestureRecognizer(doubleTapGesture)
         #endif
 
@@ -3054,8 +3091,8 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         cellSizeSlicer.addTarget(self, action: #selector(cellSizeSliderChanged(_:)), for: .valueChanged)
         cellSizeSlicer.addTarget(self, action: #selector(cellSizeSliderReleased(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         configureCellSizeSlider()
+        installCellSizePopupButton()
         installFormatPanelButton()
-        installAIPanelButton()
 
         let isJapanese = (NSLocale.preferredLanguages.first ?? "en").hasPrefix("ja")
         unsavedDataReminder.setTitle(isJapanese ? "未保存" : "Unsaved", for: .normal)
@@ -5190,8 +5227,76 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
 
     @objc func cellSizeSliderReleased(_ slider: UISlider) {
         myCollectionView.isUserInteractionEnabled = true
+        cellSizeSlicer.value = slider.value
         applyGlobalCellSizeSliderValue(slider.value)
         saveAsLocalJson(filename: "csv_sheet1")
+    }
+
+    private func installCellSizePopupButton() {
+        guard cellSizePopupButton == nil, let bar = cellSizeSlicer.superview else { return }
+        // Hidden, not removed: its storyboard constraints still anchor the
+        // rest of the row (and the 🎨 button) to this spot.
+        cellSizeSlicer.isHidden = true
+        let button = UIButton(type: .system)
+        button.setTitle("🔍", for: .normal)
+        button.titleLabel?.font = .systemFont(ofSize: 17)
+        button.accessibilityLabel = PanelStrings.cellSize
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.addTarget(self, action: #selector(toggleCellSizePopup), for: .touchUpInside)
+        bar.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.trailingAnchor.constraint(equalTo: cellSizeSlicer.trailingAnchor),
+            button.centerYAnchor.constraint(equalTo: cellSizeSlicer.centerYAnchor),
+            button.widthAnchor.constraint(equalToConstant: 34),
+            button.heightAnchor.constraint(equalToConstant: 30)
+        ])
+        bar.bringSubview(toFront: button)
+        cellSizePopupButton = button
+    }
+
+    @objc func toggleCellSizePopup() {
+        if let open = cellSizePopup {
+            open.removeFromSuperview()
+            cellSizePopup = nil
+            return
+        }
+        let width = min(320, view.bounds.width - 16)
+        let panel = UIView(frame: CGRect(x: (view.bounds.width - width) / 2,
+                                         y: max(8, min(90, view.bounds.height - 120)),
+                                         width: width, height: 96))
+        panel.backgroundColor = .white
+        panel.layer.borderWidth = 1
+        panel.layer.borderColor = UIColor(white: 0.8, alpha: 1).cgColor
+        panel.layer.cornerRadius = 8
+
+        let title = UILabel(frame: CGRect(x: 12, y: 8, width: width - 64, height: 24))
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        title.textColor = .black
+        let titleText = PanelStrings.cellSize
+        title.text = "\(titleText): \(Int(cellSizeSlicer.value))"
+        panel.addSubview(title)
+
+        let close = UIButton(type: .system)
+        close.frame = CGRect(x: width - 48, y: 4, width: 44, height: 32)
+        close.setTitle("✕", for: .normal)
+        close.addTarget(self, action: #selector(toggleCellSizePopup), for: .touchUpInside)
+        panel.addSubview(close)
+
+        let slider = UISlider(frame: CGRect(x: 12, y: 44, width: width - 24, height: 40))
+        slider.minimumValue = cellSizeSlicer.minimumValue
+        slider.maximumValue = cellSizeSlicer.maximumValue
+        slider.value = cellSizeSlicer.value
+        slider.addTarget(self, action: #selector(cellSizeSliderTouchDown(_:)), for: .touchDown)
+        slider.addTarget(self, action: #selector(cellSizeSliderReleased(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        // Live readout only -- the grid still resizes once, on release.
+        slider.addAction(UIAction { [weak title, weak slider] _ in
+            guard let slider = slider else { return }
+            title?.text = "\(titleText): \(Int(slider.value))"
+        }, for: .valueChanged)
+        panel.addSubview(slider)
+
+        view.addSubview(panel)
+        cellSizePopup = panel
     }
 
 //    func numberviewopen() {
@@ -5282,7 +5387,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         let button = UIButton(type: .system)
         button.setTitle("🎨", for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: 17)
-        button.accessibilityLabel = "Cell format"
+        button.accessibilityLabel = PanelStrings.cellFormat
         button.translatesAutoresizingMaskIntoConstraints = false
         button.addTarget(self, action: #selector(openFormatView), for: .touchUpInside)
         bar.addSubview(button)
@@ -5294,30 +5399,23 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         ])
         bar.bringSubview(toFront: button)
         formatPanelButton = button
-    }
 
-    // "Ask AI about this sheet" entry point, immediately right of the 🎨 button.
-    private func installAIPanelButton() {
-        guard aiPanelButton == nil, let bar = cellSizeSlicer.superview else { return }
-        let button = UIButton(type: .system)
-        button.setTitle("🤖", for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: 17)
-        button.accessibilityLabel = "Ask AI"
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.addTarget(self, action: #selector(openAIChat), for: .touchUpInside)
-        bar.addSubview(button)
-        let leftAnchor = formatPanelButton?.trailingAnchor ?? cellSizeSlicer.trailingAnchor
-        NSLayoutConstraint.activate([
-            button.leadingAnchor.constraint(equalTo: leftAnchor, constant: 8),
-            button.centerYAnchor.constraint(equalTo: cellSizeSlicer.centerYAnchor),
-            button.widthAnchor.constraint(equalToConstant: 34),
-            button.heightAnchor.constraint(equalToConstant: 30)
-        ])
-        bar.bringSubview(toFront: button)
-        aiPanelButton = button
+        // The storyboard pins unsavedDataReminder 8pt after the slider -- the
+        // exact spot this button takes -- so re-anchor it after the button.
+        // The label to its right is pinned to the trailing edge, so the row
+        // absorbs the shift instead of overflowing.
+        if let reminder = unsavedDataReminder {
+            var owner: UIView? = reminder.superview
+            while let v = owner {
+                for c in v.constraints where c.isActive && c.firstItem === reminder && c.firstAttribute == .leading
+                    && c.secondItem === cellSizeSlicer && c.secondAttribute == .trailing {
+                    c.isActive = false
+                }
+                owner = v.superview
+            }
+            reminder.leadingAnchor.constraint(equalTo: button.trailingAnchor, constant: 8).isActive = true
+        }
     }
-
-    @objc func openAIChat() { presentAIChat() }
 
     @objc func openFormatView() {
         // A cell must be selected -- everything the panel does targets the cursor cell.
@@ -5348,6 +5446,12 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         panel.formatBackButton.addTarget(self, action: #selector(formatbackaction(_:)), for: .touchUpInside)
         panel.sizeslider.addTarget(self, action: #selector(sliderValueChanged(_:)), for: .valueChanged)
         panel.normalBoldItalicselector?.addTarget(self, action: #selector(boldItalicChanged(_:)), for: .valueChanged)
+        if let picker = panel.fonttypeselector {
+            picker.isHidden = false
+            picker.dataSource = panel.fontPickerSource
+            picker.delegate = panel.fontPickerSource
+            panel.fontPickerSource.onSelect = { [weak self] row in self?.fontFamilyChanged(row: row) }
+        }
 
         let colorButtons: [(UIButton?, Selector)] = [
             (panel.color1, #selector(c1(_:))), (panel.color2, #selector(c2(_:))),
@@ -5378,6 +5482,17 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 panel.normalBoldItalicselector?.selectedSegmentIndex = 0
             }
         }
+        // The picker shows the font last picked this run; before any pick, the
+        // cursor cell's own font.
+        if let row = selectingFontRow {
+            panel.fonttypeselector?.selectRow(row, inComponent: 0, animated: false)
+        } else if let i = location.index(of: cursor) {
+            let name = i < cellFontName.count ? cellFontName[i] : ""
+            let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+            let isDefaultFont = name.caseInsensitiveCompare(appd.fontNames.first ?? "") == .orderedSame
+            panel.fonttypeselector?.selectRow(isDefaultFont ? 0 : CellFontCatalog.row(forXlsxName: name),
+                                              inComponent: 0, animated: false)
+        }
 
         Fview = panel
         view.addSubview(panel)
@@ -5402,6 +5517,32 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
             pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: getIndexlabelForExcel(),
                                        bold: bold, italic: italic)
+            updateUnsavedDataReminderVisibility()
+        }
+
+        myCollectionView.reloadData()
+    }
+
+    // Font-family picker on the format panel. "Default" resolves to the
+    // workbook's own default font (fonts[0], usually Calibri/Aptos/MS PGothic) so
+    // choosing it really reverts the cell rather than writing some fixed name.
+    // CSV has no font concept on disk -- preview only, like bold/italic.
+    func fontFamilyChanged(row: Int) {
+        selectingFontRow = row
+        let entry = CellFontCatalog.entries[row]
+        let IP = cursor
+        guard !IP.isEmpty else { return }
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        let defaultName = appd.fontNames.first.flatMap { $0.isEmpty ? nil : $0 } ?? "Calibri"
+        let xlsxName = entry.xlsxName ?? (isExcel ? defaultName : "")
+
+        let i = ensureRenderSlot(cursorKey: IP, excelRef: isExcel ? getIndexlabelForExcel() : IP)
+        while cellFontName.count <= i { cellFontName.append("") }
+        cellFontName[i] = xlsxName
+
+        if isExcel {
+            pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: getIndexlabelForExcel(),
+                                       fontName: xlsxName)
             updateUnsavedDataReminderVisibility()
         }
 
@@ -6623,6 +6764,9 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             // real xlsx write only happens at Export/Save/sheet-management ops/
             // the daily-backup dialog/backgrounding (flushPendingXlsxChangesIfNeeded).
             pendingXlsxChanges.record(sheetIndex: appd.wsSheetIndex, cellId: cellId, content: element, calculatedValue: calculated)
+            if let name = stickyFontName, !element.isEmpty {
+                pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: cellId, fontName: name)
+            }
             updateUnsavedDataReminderVisibility()
         }
         return true
@@ -7315,6 +7459,10 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                     recalculateAfterEdit(index: newIndex, posKey: IPd)
                 }
 
+            }
+            if let name = stickyFontName, let i = locationIndex(for: IPd) {
+                while cellFontName.count <= i { cellFontName.append("") }
+                cellFontName[i] = name
             }
         }else{
             if let i = locationIndex(for: IPd) {
