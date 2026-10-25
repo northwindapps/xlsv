@@ -69,6 +69,15 @@ class CustomCollectionViewCell: UICollectionViewCell {
     private let selectionHandleTouchExpansion: CGFloat = 14
     var onSelectionHandlePan: ((UIPanGestureRecognizer) -> Void)?
 
+    // 🖼 badge in the top-left corner of a cell that anchors an embedded picture
+    // (see SheetImageReader). A real button rather than a layer so tapping it opens
+    // the viewer without going through didSelectItemAt; forwards via onImageBadgeTap
+    // like onSelectionHandlePan above.
+    let imageBadgeButton = TouchExpandedView()
+    private let imageBadgeLabel = UILabel()
+    private let imageBadgeSize: CGFloat = 16
+    var onImageBadgeTap: (() -> Void)?
+
     required init(coder aDecoder: NSCoder) {
         super.init(coder: aDecoder)!
         setup()
@@ -109,10 +118,31 @@ class CustomCollectionViewCell: UICollectionViewCell {
         selectionHandleView.touchExpansion = selectionHandleTouchExpansion
         selectionHandlePanGesture.addTarget(self, action: #selector(handleSelectionHandlePan(_:)))
         selectionHandleView.addGestureRecognizer(selectionHandlePanGesture)
+
+        imageBadgeLabel.text = "🖼"
+        imageBadgeLabel.font = .systemFont(ofSize: 11)
+        imageBadgeLabel.textAlignment = .center
+        imageBadgeButton.addSubview(imageBadgeLabel)
+        imageBadgeButton.backgroundColor = UIColor.white.withAlphaComponent(0.85)
+        imageBadgeButton.layer.cornerRadius = 3
+        imageBadgeButton.isHidden = true
+        imageBadgeButton.touchExpansion = 8
+        imageBadgeButton.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleImageBadgeTap)))
+        addSubview(imageBadgeButton)
     }
 
     @objc private func handleSelectionHandlePan(_ gesture: UIPanGestureRecognizer) {
         onSelectionHandlePan?(gesture)
+    }
+
+    @objc private func handleImageBadgeTap() {
+        onImageBadgeTap?()
+    }
+
+    // Callers set this every reuse (same convention as setFilterBadge).
+    func setImageBadge(visible: Bool) {
+        imageBadgeButton.isHidden = !visible
+        if visible { bringSubview(toFront: imageBadgeButton) }
     }
 
     // Callers set this every reuse -- dequeued cells otherwise keep whatever
@@ -173,6 +203,8 @@ class CustomCollectionViewCell: UICollectionViewCell {
         let inset: CGFloat = 2
         filterBadgeLayer.frame = CGRect(x: bounds.width - filterBadgeDiameter - inset, y: inset,
                                          width: filterBadgeDiameter, height: filterBadgeDiameter)
+        imageBadgeButton.frame = CGRect(x: inset, y: inset, width: imageBadgeSize, height: imageBadgeSize)
+        imageBadgeLabel.frame = imageBadgeButton.bounds
 
         // Centered on the bottom-right corner (half hanging outside the
         // cell), matching Excel/Sheets' own fill-handle placement. Set via
@@ -189,6 +221,8 @@ class CustomCollectionViewCell: UICollectionViewCell {
         setFilterBadge(visible: false)
         setSelectionHandle(visible: false)
         onSelectionHandlePan = nil
+        setImageBadge(visible: false)
+        onImageBadgeTap = nil
     }
 
     // 4辺のカスタム枠線をすべてクリアしてデフォルトの薄い網線に戻すメソッド

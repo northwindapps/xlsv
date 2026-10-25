@@ -111,6 +111,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     // ZIPFoundation. Needed as the source-of-truth base for eventually writing a sheetN.xml
     // back out that preserves whatever CoreXLSX's model doesn't round-trip.
     var loadedSheetXML = ""
+    // Archive entry path of that same worksheet part (e.g. "xl/worksheets/sheet1.xml"),
+    // set alongside loadedSheetXML -- SheetImageReader starts from this part's rels.
+    var loadedSheetArchivePath = ""
     var editHistory = [CellEditRecord]()
     var excelStyleIdx = [Int]()
     var excelStyleLocation = [String]()

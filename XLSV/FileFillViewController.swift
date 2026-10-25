@@ -337,6 +337,10 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     var isExcel = false
     var isCSV = false
 //    var sheetIdx = 0
+
+    // Embedded pictures on the current sheet, "col,row" (1-based, same as location
+    // keys) -> archive media paths. Rebuilt on every loadExcelSheet; read-only.
+    var sheetImageMap = [String: [String]]()
     
     //RangeSelection reset at the start
     var tempRangeSelected = [IndexPath]()
@@ -833,6 +837,16 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             // section back to the real, absolute row that content/location
             // are actually keyed by -- see realRow(forDisplaySection:).
             let key = String(indexPath.item)+","+String(realRow(forDisplaySection: indexPath.section))
+
+            if let images = sheetImageMap[key], !images.isEmpty {
+                cell.setImageBadge(visible: true)
+                cell.onImageBadgeTap = { [weak self] in
+                    self?.showSheetImages(images, cellKey: key)
+                }
+            } else {
+                cell.setImageBadge(visible: false)
+                cell.onImageBadgeTap = nil
+            }
 
             //content
             if let i = locationIndex(for: key) {
@@ -1725,6 +1739,19 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         }
     }
     
+    // Opens the read-only full-screen viewer for the picture(s) anchored at cellKey.
+    func showSheetImages(_ entryPaths: [String], cellKey: String) {
+        let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        let parts = cellKey.components(separatedBy: ",")
+        var cellName = ""
+        if let colStr = parts.first, let colInt = Int(colStr), let rowStr = parts.last {
+            cellName = getExcelColumnName(columnNumber: colInt) + rowStr
+        }
+        let viewer = SheetImageViewerController(xlsxPath: appd.imported_xlsx_file_path,
+                                                entryPaths: entryPaths, cellName: cellName)
+        present(viewer, animated: true)
+    }
+
     func loadExcelSheet(idx: Int, completion: (() -> Void)? = nil) {
         // Persisted here (rather than only on background/terminate) so an eviction
         // kill at any point still has the last successfully-requested sheet on
@@ -1736,16 +1763,19 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         UserDefaults.standard.set(idx, forKey: "lastWsSheetIndex_ff")
         do {
             let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
+            sheetImageMap = [:]
             if appd.imported_xlsx_file_path == "" {
                 self.isExcel = false
             }
-            
+
             if appd.imported_xlsx_file_path != "" {
                 print("yourExcelfile",appd.imported_xlsx_file_path)
                 let ehp = ExcelHelper()
                 let __readExcel2Start = CFAbsoluteTimeGetCurrent()
                 ehp.readExcel2(path: appd.imported_xlsx_file_path, wsIndex: idx)
                 print(String(format: "PERF loadExcelSheet.readExcel2: %.3fs", CFAbsoluteTimeGetCurrent() - __readExcel2Start))
+                sheetImageMap = SheetImageReader.imageMap(xlsxPath: appd.imported_xlsx_file_path,
+                                                          sheetArchivePath: appd.loadedSheetArchivePath)
                 // Do any additional setup after loading the view.
                 let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
                 let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate

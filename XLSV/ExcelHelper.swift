@@ -254,8 +254,10 @@ class ExcelHelper{
            // further down can still open the same archive.
            let xlsxFilePath = path
 
+           appd.loadedSheetArchivePath = ""
            if let path = try sheet1Files.first {
                perfLog("path \(path)")
+               appd.loadedSheetArchivePath = path.hasPrefix("/") ? String(path.dropFirst()) : path
 
                // CoreXLSX's parseWorksheet(at:) below only exposes a decoded Worksheet
                // struct -- it never keeps the original XML text around. Read the same zip
