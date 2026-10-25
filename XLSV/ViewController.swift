@@ -332,6 +332,12 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     // to the right of cellSizeSlicer -- there was no entry point for the panel in
     // the storyboard. See installFormatPanelButton() / openFormatView().
     var formatPanelButton: UIButton?
+    // The storyboard's inline cellSizeSlicer got squeezed to nothing once 🎨 and
+    // Unsaved joined its row, so it's hidden and opened from this 🔍 button as a
+    // popup instead. cellSizeSlicer stays the value store -- see
+    // installCellSizePopupButton() / toggleCellSizePopup().
+    var cellSizePopupButton: UIButton?
+    var cellSizePopup: UIView?
     var datainputview :Datainputview!
     // Dedicated panel for voice dictation -- created once on first use,
     // then just shown/hidden together with datainputview afterward (see
@@ -3072,6 +3078,12 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         // panel for whichever cell was tapped.
         let doubleTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTapToOpenCellSizePatch(_:)))
         doubleTapGesture.numberOfTapsRequired = 2
+        // By default the window holds every touch-up back from the collection
+        // view until this recognizer gives up on a second tap (~0.35s), which
+        // made every single-tap cell selection lag by that much. The first tap
+        // selects immediately instead; a completed double-tap still cancels the
+        // second tap's touches (cancelsTouchesInView), so it doesn't re-select.
+        doubleTapGesture.delaysTouchesEnded = false
         myCollectionView.addGestureRecognizer(doubleTapGesture)
         #endif
 
@@ -3079,6 +3091,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         cellSizeSlicer.addTarget(self, action: #selector(cellSizeSliderChanged(_:)), for: .valueChanged)
         cellSizeSlicer.addTarget(self, action: #selector(cellSizeSliderReleased(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         configureCellSizeSlider()
+        installCellSizePopupButton()
         installFormatPanelButton()
 
         let isJapanese = (NSLocale.preferredLanguages.first ?? "en").hasPrefix("ja")
@@ -5214,8 +5227,77 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
 
     @objc func cellSizeSliderReleased(_ slider: UISlider) {
         myCollectionView.isUserInteractionEnabled = true
+        cellSizeSlicer.value = slider.value
         applyGlobalCellSizeSliderValue(slider.value)
         saveAsLocalJson(filename: "csv_sheet1")
+    }
+
+    private func installCellSizePopupButton() {
+        guard cellSizePopupButton == nil, let bar = cellSizeSlicer.superview else { return }
+        // Hidden, not removed: its storyboard constraints still anchor the
+        // rest of the row (and the 🎨 button) to this spot.
+        cellSizeSlicer.isHidden = true
+        let button = UIButton(type: .system)
+        button.setTitle("🔍", for: .normal)
+        button.titleLabel?.font = .systemFont(ofSize: 17)
+        button.accessibilityLabel = "Cell size"
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.addTarget(self, action: #selector(toggleCellSizePopup), for: .touchUpInside)
+        bar.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.trailingAnchor.constraint(equalTo: cellSizeSlicer.trailingAnchor),
+            button.centerYAnchor.constraint(equalTo: cellSizeSlicer.centerYAnchor),
+            button.widthAnchor.constraint(equalToConstant: 34),
+            button.heightAnchor.constraint(equalToConstant: 30)
+        ])
+        bar.bringSubview(toFront: button)
+        cellSizePopupButton = button
+    }
+
+    @objc func toggleCellSizePopup() {
+        if let open = cellSizePopup {
+            open.removeFromSuperview()
+            cellSizePopup = nil
+            return
+        }
+        let ja = (NSLocale.preferredLanguages.first ?? "en").hasPrefix("ja")
+        let width = min(320, view.bounds.width - 16)
+        let panel = UIView(frame: CGRect(x: (view.bounds.width - width) / 2,
+                                         y: max(8, min(90, view.bounds.height - 120)),
+                                         width: width, height: 96))
+        panel.backgroundColor = .white
+        panel.layer.borderWidth = 1
+        panel.layer.borderColor = UIColor(white: 0.8, alpha: 1).cgColor
+        panel.layer.cornerRadius = 8
+
+        let title = UILabel(frame: CGRect(x: 12, y: 8, width: width - 64, height: 24))
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        title.textColor = .black
+        let titleText = ja ? "セルの大きさ" : "Cell size"
+        title.text = "\(titleText): \(Int(cellSizeSlicer.value))"
+        panel.addSubview(title)
+
+        let close = UIButton(type: .system)
+        close.frame = CGRect(x: width - 48, y: 4, width: 44, height: 32)
+        close.setTitle("✕", for: .normal)
+        close.addTarget(self, action: #selector(toggleCellSizePopup), for: .touchUpInside)
+        panel.addSubview(close)
+
+        let slider = UISlider(frame: CGRect(x: 12, y: 44, width: width - 24, height: 40))
+        slider.minimumValue = cellSizeSlicer.minimumValue
+        slider.maximumValue = cellSizeSlicer.maximumValue
+        slider.value = cellSizeSlicer.value
+        slider.addTarget(self, action: #selector(cellSizeSliderTouchDown(_:)), for: .touchDown)
+        slider.addTarget(self, action: #selector(cellSizeSliderReleased(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        // Live readout only -- the grid still resizes once, on release.
+        slider.addAction(UIAction { [weak title, weak slider] _ in
+            guard let slider = slider else { return }
+            title?.text = "\(titleText): \(Int(slider.value))"
+        }, for: .valueChanged)
+        panel.addSubview(slider)
+
+        view.addSubview(panel)
+        cellSizePopup = panel
     }
 
 //    func numberviewopen() {
@@ -5318,6 +5400,22 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         ])
         bar.bringSubview(toFront: button)
         formatPanelButton = button
+
+        // The storyboard pins unsavedDataReminder 8pt after the slider -- the
+        // exact spot this button takes -- so re-anchor it after the button.
+        // The label to its right is pinned to the trailing edge, so the row
+        // absorbs the shift instead of overflowing.
+        if let reminder = unsavedDataReminder {
+            var owner: UIView? = reminder.superview
+            while let v = owner {
+                for c in v.constraints where c.isActive && c.firstItem === reminder && c.firstAttribute == .leading
+                    && c.secondItem === cellSizeSlicer && c.secondAttribute == .trailing {
+                    c.isActive = false
+                }
+                owner = v.superview
+            }
+            reminder.leadingAnchor.constraint(equalTo: button.trailingAnchor, constant: 8).isActive = true
+        }
     }
 
     @objc func openFormatView() {

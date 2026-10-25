@@ -3001,6 +3001,9 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         #if !targetEnvironment(macCatalyst)
         let doubleTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTapToOpenCellSizePatch(_:)))
         doubleTapGesture.numberOfTapsRequired = 2
+        // Don't hold single-tap selection back ~0.35s waiting on a second tap
+        // -- see the same recognizer in ViewController.
+        doubleTapGesture.delaysTouchesEnded = false
         myCollectionView.addGestureRecognizer(doubleTapGesture)
         #endif
 
