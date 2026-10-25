@@ -27,108 +27,754 @@ var fontcolorClass2 = colorclass()
 var pasteboard2 = UIPasteboard.general
 
 
+// A rectangular grid of values plotted as-is (no fitting): one vertex per value.
+// Either a block of sheet cells, or a 3-column list (X, Y, value) pivoted into a grid.
+// Missing / non-numeric values are nil and leave a hole in the mesh.
+struct SheetDataGrid {
+    let range: String           // e.g. "B2:M20" -- shown under the graph
+    // Grid (item, section) of the first data cell (A = 1, row 1 = 1) when each value
+    // *is* a sheet cell, so selected cells can be marked on the surface. nil for pivots.
+    let sheetOrigin: (column: Int, row: Int)?
+    let columns: Int
+    let rows: Int
+    let values: [Double?]       // row-major, rows * columns
+    let columnLabels: [String]  // header text / column letters / X values
+    let rowLabels: [String]     // header text / row numbers / Y values
+    // Numeric X / Y of each column / row when the pivot's axes are numbers, so uneven
+    // steps (1, 2, 5, 10) are spaced by value rather than evenly. nil = evenly spaced.
+    var columnPositions: [Double]? = nil
+    var rowPositions: [Double]? = nil
+    var axisNames = GraphAxisNames()
+    let minValue: Double
+    let maxValue: Double
+}
+
+// A 3-column list whose X and Y are both numeric but don't fall on a grid (e.g. price,
+// volume, profit per deal) -- drawn as a point cloud.
+struct SheetScatterData {
+    let range: String
+    let xs: [Double]
+    let ys: [Double]
+    let zs: [Double]
+    var axisNames = GraphAxisNames()
+}
+
+struct GraphAxisNames {
+    var x = "X"
+    var y = "Y"
+    var z = "Z"
+}
+
+struct GraphAxisTick {
+    let position: Float
+    let label: String
+}
+
+// Where the three axes meet (0 = centred, as for formulas; -5 = box corner, for data)
+// plus the tick marks along each axis.
+struct GraphAxes {
+    let cross: Float
+    var names = GraphAxisNames()
+    let x: [GraphAxisTick]
+    let y: [GraphAxisTick]
+    let z: [GraphAxisTick]
+}
+
+// Owns the surface mesh for SceneKitGraphView -- either a formula z = f(x, y, t) or a
+// block of sheet data -- so the mesh can be rebuilt whenever t changes (play/pause + t
+// slider in PlaygroundViewController).
+// The formula is parsed once and evaluated with x/y/t bound as variables -- the old
+// approach string-replaced "x"/"y" with numbers, which also mangled function names
+// that contain those letters (exp, max), and would have broken sqrt/tan/atan for "t".
+final class GraphAnimator: NSObject {
+    static let resolution = 51
+    static let timeRange: ClosedRange<Double> = 0...(2 * Double.pi)
+    // radians of t per second of playback
+    static let playbackSpeed = 1.0
+
+    private static let allowedVariables: Set<String> = ["x", "y", "t", "pi", "e"]
+
+    private let service = ASTCalculationService()
+    private let ast: ASTNode?
+    private let data: SheetDataGrid?
+    private let scatter: SheetScatterData?
+    let usesTime: Bool
+    let columns: Int
+    let rows: Int
+
+    private(set) var time: Double = 0
+    var isPlaying: Bool { displayLink != nil }
+    var onTimeChanged: ((Double) -> Void)?
+
+    weak var graphNode: SCNNode?
+    private var dotNodes: [String: SCNNode] = [:]
+    // Same "col,row" format as PlaygroundViewController.selectedStrings, which counts
+    // from B2 (where the formula graph writes its values).
+    var selectedIndices: Set<String> = [] {
+        didSet {
+            if selectedIndices != oldValue { rebuildSelectionDots() }
+        }
+    }
+
+    private var displayLink: CADisplayLink?
+    private var lastTimestamp: CFTimeInterval?
+
+    init(expression: String) {
+        let parser = ASTCalculationService()
+        let parsed = try? parser.parseExpressionStrict(expression)
+        ast = parsed
+        data = nil
+        scatter = nil
+        usesTime = parsed.map { parser.variableNames(in: $0).contains("t") } ?? false
+        columns = GraphAnimator.resolution
+        rows = GraphAnimator.resolution
+        super.init()
+    }
+
+    init(data: SheetDataGrid) {
+        ast = nil
+        self.data = data
+        scatter = nil
+        usesTime = false
+        columns = data.columns
+        rows = data.rows
+        super.init()
+    }
+
+    init(scatter: SheetScatterData) {
+        ast = nil
+        data = nil
+        self.scatter = scatter
+        usesTime = false
+        columns = 0
+        rows = 0
+        super.init()
+    }
+
+    var isScatter: Bool { scatter != nil }
+
+    // Point clouds have no grid to colour.
+    var supportsHeatmap: Bool { scatter == nil }
+
+    var axisNames: GraphAxisNames { data?.axisNames ?? scatter?.axisNames ?? GraphAxisNames() }
+
+    // Unscaled value at a grid point -- the cell's number, or the formula's result
+    // without the ±5 clamp the 3D view applies.
+    func rawValue(column: Int, row: Int) -> Double? {
+        if let data = data {
+            return data.values[row * columns + column]
+        }
+        guard let ast = ast,
+              let result = try? service.evaluate(ast, variables: ["x": Double(xCoordinate(column)), "y": Double(yCoordinate(row)), "t": time]),
+              result.isFinite else { return nil }
+        return result
+    }
+
+    func columnLabel(_ column: Int) -> String {
+        return data?.columnLabels[column] ?? GraphAnimator.compactNumber(Double(xCoordinate(column)))
+    }
+
+    func rowLabel(_ row: Int) -> String {
+        return data?.rowLabels[row] ?? GraphAnimator.compactNumber(Double(yCoordinate(row)))
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    // Must parse completely, use both x and y, and nothing besides x/y/t/pi/e.
+    static func isValidExpression(_ expression: String) -> Bool {
+        let service = ASTCalculationService()
+        guard let ast = try? service.parseExpressionStrict(expression) else { return false }
+        let names = service.variableNames(in: ast)
+        return names.contains("x") && names.contains("y") && names.isSubset(of: allowedVariables)
+    }
+
+    func xCoordinate(_ column: Int) -> Float {
+        if let positions = data?.columnPositions {
+            return GraphAnimator.scaled(positions[column], positions.min() ?? 0, positions.max() ?? 0)
+        }
+        return columns > 1 ? Float(column) / Float(columns - 1) * 10 - 5 : 0
+    }
+
+    func yCoordinate(_ row: Int) -> Float {
+        if let positions = data?.rowPositions {
+            return GraphAnimator.scaled(positions[row], positions.min() ?? 0, positions.max() ?? 0)
+        }
+        return rows > 1 ? Float(row) / Float(rows - 1) * 10 - 5 : 0
+    }
+
+    // min...max -> -5...5 (0 when there's no spread)
+    static func scaled(_ value: Double, _ minValue: Double, _ maxValue: Double) -> Float {
+        let span = maxValue - minValue
+        return span > 0 ? Float((value - minValue) / span * 10 - 5) : 0
+    }
+
+    // Labels for an axis scaled from min...max, at the same 5 spots as the z axis.
+    static func valueTicks(_ minValue: Double, _ maxValue: Double) -> [GraphAxisTick] {
+        return [-5, -2.5, 0, 2.5, 5].map { (position: Float) -> GraphAxisTick in
+            var value = minValue + Double((position + 5) / 10) * (maxValue - minValue)
+            // the midpoint of -0.9952...0.9965 is 0.0006, which should just read 0
+            if abs(value) < abs(maxValue - minValue) * 1e-3 { value = 0 }
+            return GraphAxisTick(position: position, label: GraphAnimator.compactNumber(value))
+        }
+    }
+
+    // Height of grid point (column, row), or nil for a hole (domain error, blank cell...).
+    func z(column: Int, row: Int) -> Float? {
+        if let data = data {
+            guard let value = data.values[row * columns + column] else { return nil }
+            // Data is scaled to fill -5...5; the z tick labels show the real values.
+            return GraphAnimator.scaled(value, data.minValue, data.maxValue)
+        }
+        guard let ast = ast,
+              let result = try? service.evaluate(ast, variables: ["x": Double(xCoordinate(column)), "y": Double(yCoordinate(row)), "t": time]),
+              result.isFinite else { return nil }
+        // ✅ clamp to [-5, 5] i personally like withough clamp but ..
+        return max(-5.0, min(5.0, Float(result)))
+    }
+
+    func axes() -> GraphAxes {
+        if let scatter = scatter {
+            var axes = GraphAxes(cross: -5,
+                                 x: GraphAnimator.valueTicks(scatter.xs.min() ?? 0, scatter.xs.max() ?? 0),
+                                 y: GraphAnimator.valueTicks(scatter.ys.min() ?? 0, scatter.ys.max() ?? 0),
+                                 z: GraphAnimator.valueTicks(scatter.zs.min() ?? 0, scatter.zs.max() ?? 0))
+            axes.names = scatter.axisNames
+            return axes
+        }
+        guard let data = data else {
+            let ticks = stride(from: -5, through: 5, by: 1).filter { $0 != 0 }.map {
+                GraphAxisTick(position: Float($0), label: "\($0)")
+            }
+            return GraphAxes(cross: 0, x: ticks, y: ticks, z: ticks)
+        }
+
+        // At most ~10 labels per axis so wide blocks stay readable.
+        func ticks(count: Int, labels: [String], coordinate: (Int) -> Float) -> [GraphAxisTick] {
+            let step = max(1, Int((Double(count) / 10).rounded(.up)))
+            return stride(from: 0, to: count, by: step).map {
+                GraphAxisTick(position: coordinate($0), label: String(labels[$0].prefix(8)))
+            }
+        }
+        var axes = GraphAxes(cross: -5,
+                             x: ticks(count: columns, labels: data.columnLabels, coordinate: xCoordinate),
+                             y: ticks(count: rows, labels: data.rowLabels, coordinate: yCoordinate),
+                             z: GraphAnimator.valueTicks(data.minValue, data.maxValue))
+        axes.names = data.axisNames
+        return axes
+    }
+
+    static func compactNumber(_ value: Double) -> String {
+        let magnitude = abs(value)
+        if magnitude >= 1_000_000_000 { return String(format: "%.3gB", value / 1_000_000_000) }
+        if magnitude >= 1_000_000 { return String(format: "%.3gM", value / 1_000_000) }
+        if magnitude >= 10_000 { return String(format: "%.3gk", value / 1_000) }
+        return String(format: "%.4g", value)
+    }
+
+    // One "x,y" entry per grid point at the current t (0 where invalid), like makeGeometry's.
+    func surfaceValues() -> [String: Float] {
+        var results: [String: Float] = [:]
+        for y in 0..<rows {
+            for x in 0..<columns {
+                results["\(x),\(y)"] = z(column: x, row: y) ?? 0
+            }
+        }
+        return results
+    }
+
+    // `results` gets one "x,y" entry per grid point (0 where invalid), as before.
+    func makeGeometry(results: inout [String: Float]) -> SCNGeometry {
+        if let scatter = scatter {
+            return makePointCloud(scatter)
+        }
+        var vertices = [SCNVector3]()
+        var valid = [Bool]()
+        vertices.reserveCapacity(columns * rows)
+        valid.reserveCapacity(columns * rows)
+
+        for y in 0..<rows {
+            for x in 0..<columns {
+                let zf = z(column: x, row: y)
+
+                // Always append exactly one entry per (x,y) so `vertices`/`valid`
+                // stay perfectly aligned with the i = y * columns + x indexing
+                // used below — appending conditionally caused index-out-of-range
+                // crashes whenever parsing/evaluation failed for a point.
+                vertices.append(SCNVector3(xCoordinate(x), zf ?? 0, yCoordinate(y)))
+                valid.append(zf != nil)
+                results["\(x),\(y)"] = zf ?? 0
+            }
+        }
+
+        var indices = [Int32]()
+        for y in 0..<rows-1 {
+            for x in 0..<columns-1 {
+                let i0 = y * columns + x
+                let i1 = i0 + 1
+                let i2 = i0 + columns
+                let i3 = i0 + columns + 1
+
+                // ❌ Skip if any corner is invalid
+                if !valid[i0] || !valid[i1] || !valid[i2] || !valid[i3] {
+                    continue
+                }
+
+                // ✅ Add triangles
+                indices.append(contentsOf: [
+                    Int32(i0), Int32(i2), Int32(i1),
+                    Int32(i1), Int32(i2), Int32(i3)
+                ])
+            }
+        }
+
+        let source = SCNGeometrySource(vertices: vertices)
+        let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
+        return SCNGeometry(sources: [source], elements: [element])
+    }
+
+    // One point per record, each axis scaled to -5...5 independently.
+    private func makePointCloud(_ scatter: SheetScatterData) -> SCNGeometry {
+        let xRange = (scatter.xs.min() ?? 0, scatter.xs.max() ?? 0)
+        let yRange = (scatter.ys.min() ?? 0, scatter.ys.max() ?? 0)
+        let zRange = (scatter.zs.min() ?? 0, scatter.zs.max() ?? 0)
+        var vertices = [SCNVector3]()
+        vertices.reserveCapacity(scatter.xs.count)
+        for i in 0..<scatter.xs.count {
+            vertices.append(SCNVector3(GraphAnimator.scaled(scatter.xs[i], xRange.0, xRange.1),
+                                       GraphAnimator.scaled(scatter.zs[i], zRange.0, zRange.1),
+                                       GraphAnimator.scaled(scatter.ys[i], yRange.0, yRange.1)))
+        }
+        let source = SCNGeometrySource(vertices: vertices)
+        let element = SCNGeometryElement(indices: (0..<Int32(vertices.count)).map { $0 }, primitiveType: .point)
+        element.pointSize = 0.15
+        element.minimumPointScreenSpaceRadius = 3
+        element.maximumPointScreenSpaceRadius = 8
+        return SCNGeometry(sources: [source], elements: [element])
+    }
+
+    func setTime(_ newTime: Double) {
+        time = min(max(newTime, GraphAnimator.timeRange.lowerBound), GraphAnimator.timeRange.upperBound)
+        rebuildSurface()
+        onTimeChanged?(time)
+    }
+
+    func play() {
+        guard usesTime, displayLink == nil else { return }
+        lastTimestamp = nil
+        // The proxy keeps CADisplayLink (which retains its target) from retaining
+        // the animator, so dropping the animator stops playback via deinit.
+        let link = CADisplayLink(target: DisplayLinkProxy(self), selector: #selector(DisplayLinkProxy.tick(_:)))
+        link.preferredFramesPerSecond = 30
+        link.add(to: .main, forMode: .commonModes)
+        displayLink = link
+    }
+
+    func pause() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    fileprivate func tick(_ link: CADisplayLink) {
+        defer { lastTimestamp = link.timestamp }
+        guard let last = lastTimestamp else { return }
+        let span = GraphAnimator.timeRange.upperBound - GraphAnimator.timeRange.lowerBound
+        var next = time + (link.timestamp - last) * GraphAnimator.playbackSpeed
+        if next > GraphAnimator.timeRange.upperBound {
+            next -= span
+        }
+        setTime(next)
+    }
+
+    private func rebuildSurface() {
+        guard let graphNode = graphNode else { return }
+        var unused: [String: Float] = [:]
+        let geometry = makeGeometry(results: &unused)
+        geometry.materials = graphNode.geometry?.materials ?? []
+        graphNode.geometry = geometry
+        updateSelectionDotPositions()
+    }
+
+    private func rebuildSelectionDots() {
+        dotNodes.values.forEach { $0.removeFromParentNode() }
+        dotNodes = [:]
+        guard let graphNode = graphNode else { return }
+
+        for indexStr in selectedIndices {
+            guard gridPoint(forSelection: indexStr) != nil else { continue }
+            let dot = SCNSphere(radius: 0.1)
+            dot.firstMaterial?.diffuse.contents = UIColor.systemRed
+            let dotNode = SCNNode(geometry: dot)
+            graphNode.addChildNode(dotNode)
+            dotNodes[indexStr] = dotNode
+        }
+        updateSelectionDotPositions()
+    }
+
+    // selectedStrings counts from B2; a data plot's block can start anywhere.
+    private func gridPoint(forSelection indexStr: String) -> (column: Int, row: Int)? {
+        let components = indexStr.split(separator: ",")
+        guard components.count == 2, var x = Int(components[0]), var y = Int(components[1]) else { return nil }
+        if scatter != nil { return nil }
+        if let data = data {
+            // pivoted values aren't sheet cells, so there's nothing to mark
+            guard let origin = data.sheetOrigin else { return nil }
+            x += 2 - origin.column
+            y += 2 - origin.row
+        }
+        guard (0..<columns).contains(x), (0..<rows).contains(y) else { return nil }
+        return (x, y)
+    }
+
+    // Dots are kept and only moved on each frame, rather than recreated.
+    private func updateSelectionDotPositions() {
+        for (indexStr, dotNode) in dotNodes {
+            guard let point = gridPoint(forSelection: indexStr) else { continue }
+            if let zf = z(column: point.column, row: point.row) {
+                dotNode.isHidden = false
+                dotNode.position = SCNVector3(xCoordinate(point.column), zf, yCoordinate(point.row))
+            } else {
+                dotNode.isHidden = true
+            }
+        }
+    }
+}
+
+private final class DisplayLinkProxy: NSObject {
+    weak var target: GraphAnimator?
+
+    init(_ target: GraphAnimator) {
+        self.target = target
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard let target = target else {
+            link.invalidate()
+            return
+        }
+        target.tick(link)
+    }
+}
+
+// Flat alternative to the 3D surface: the same grid drawn as coloured cells, row 0 at
+// the top like the sheet. Easier to read exactly than 3D (no peaks hiding what's behind
+// them); tap a cell to read its value.
+// Colour: one-hue blue ramp (light = low) for magnitude; when the data crosses zero,
+// a diverging red (negative) / grey (0) / blue (positive) scale centred on 0.
+final class HeatmapView: UIView {
+    private let animator: GraphAnimator
+    private var values: [Double?] = []
+    private var minValue = 0.0
+    private var maxValue = 0.0
+    private var selectedCell: (column: Int, row: Int)?
+    private let readout = UILabel()
+
+    // Space left for the overlay's own buttons / caption / time controls.
+    var contentInsets = UIEdgeInsets(top: 46, left: 8, bottom: 36, right: 8) {
+        didSet { setNeedsLayout(); setNeedsDisplay() }
+    }
+
+    private static let labelFont = UIFont.systemFont(ofSize: 9)
+    private static let legendHeight: CGFloat = 22
+    private static let columnLabelHeight: CGFloat = 12
+
+    init(animator: GraphAnimator) {
+        self.animator = animator
+        super.init(frame: .zero)
+        backgroundColor = HeatmapView.dynamic(light: 0xfcfcfb, dark: 0x1a1a19)
+        contentMode = .redraw
+
+        readout.font = .systemFont(ofSize: 11, weight: .medium)
+        readout.textColor = .label
+        readout.backgroundColor = HeatmapView.dynamic(light: 0xffffff, dark: 0x2c2c2a)
+        readout.layer.cornerRadius = 4
+        readout.layer.borderWidth = 0.5
+        readout.layer.borderColor = UIColor.separator.cgColor
+        readout.clipsToBounds = true
+        readout.textAlignment = .center
+        readout.isHidden = true
+        addSubview(readout)
+
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap(_:))))
+        reload()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    // Re-reads every value (call when t changes).
+    func reload() {
+        values = []
+        values.reserveCapacity(animator.columns * animator.rows)
+        for row in 0..<animator.rows {
+            for column in 0..<animator.columns {
+                values.append(animator.rawValue(column: column, row: row))
+            }
+        }
+        let present = values.compactMap { $0 }
+        minValue = present.min() ?? 0
+        maxValue = present.max() ?? 0
+        updateReadout()
+        setNeedsDisplay()
+    }
+
+    private var isDiverging: Bool { minValue < 0 && maxValue > 0 }
+
+    private var rowLabelWidth: CGFloat {
+        let widest = (0..<animator.rows).map {
+            (animator.rowLabel($0) as NSString).size(withAttributes: [.font: HeatmapView.labelFont]).width
+        }.max() ?? 0
+        return min(ceil(widest) + 4, 56)
+    }
+
+    private var gridRect: CGRect {
+        let insets = contentInsets
+        let left = insets.left + rowLabelWidth
+        let top = insets.top
+        let bottom = bounds.height - insets.bottom - HeatmapView.legendHeight - HeatmapView.columnLabelHeight
+        return CGRect(x: left, y: top, width: max(0, bounds.width - insets.right - left), height: max(0, bottom - top))
+    }
+
+    private func cellRect(column: Int, row: Int, in grid: CGRect) -> CGRect {
+        let w = grid.width / CGFloat(animator.columns)
+        let h = grid.height / CGFloat(animator.rows)
+        // 1pt surface gap between cells once they're big enough to afford it
+        let gap: CGFloat = min(w, h) >= 8 ? 1 : 0
+        return CGRect(x: grid.minX + CGFloat(column) * w, y: grid.minY + CGFloat(row) * h, width: w, height: h)
+            .insetBy(dx: gap / 2, dy: gap / 2)
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext(), animator.columns > 0, animator.rows > 0 else { return }
+        let grid = gridRect
+        guard grid.width > 0, grid.height > 0 else { return }
+        let dark = traitCollection.userInterfaceStyle == .dark
+
+        // Fractional cell edges otherwise antialias into faint seams on dense grids.
+        context.saveGState()
+        context.setShouldAntialias(false)
+        for row in 0..<animator.rows {
+            for column in 0..<animator.columns {
+                guard let value = values[row * animator.columns + column] else { continue }
+                context.setFillColor(color(for: value, dark: dark).cgColor)
+                context.fill(cellRect(column: column, row: row, in: grid))
+            }
+        }
+        context.restoreGState()
+
+        if let selected = selectedCell {
+            context.setStrokeColor(UIColor.label.cgColor)
+            context.setLineWidth(2)
+            context.stroke(cellRect(column: selected.column, row: selected.row, in: grid).insetBy(dx: -1, dy: -1))
+        }
+
+        drawAxisLabels(grid: grid)
+        drawLegend(grid: grid, dark: dark)
+    }
+
+    // Sparse labels: as many as fit without overlapping.
+    private func drawAxisLabels(grid: CGRect) {
+        let attributes: [NSAttributedString.Key: Any] = [.font: HeatmapView.labelFont, .foregroundColor: UIColor.secondaryLabel]
+
+        let rowHeight = grid.height / CGFloat(animator.rows)
+        let rowStep = max(1, Int((12 / rowHeight).rounded(.up)))
+        for row in stride(from: 0, to: animator.rows, by: rowStep) {
+            let text = animator.rowLabel(row) as NSString
+            let size = text.size(withAttributes: attributes)
+            let y = grid.minY + (CGFloat(row) + 0.5) * rowHeight - size.height / 2
+            text.draw(in: CGRect(x: grid.minX - rowLabelWidth, y: y, width: rowLabelWidth - 3, height: size.height), withAttributes: rightAligned(attributes))
+        }
+
+        let columnWidth = grid.width / CGFloat(animator.columns)
+        let widest = (0..<animator.columns).map { (animator.columnLabel($0) as NSString).size(withAttributes: attributes).width }.max() ?? 0
+        let columnStep = max(1, Int(((widest + 6) / columnWidth).rounded(.up)))
+        for column in stride(from: 0, to: animator.columns, by: columnStep) {
+            let text = animator.columnLabel(column) as NSString
+            let size = text.size(withAttributes: attributes)
+            let x = grid.minX + (CGFloat(column) + 0.5) * columnWidth - size.width / 2
+            text.draw(at: CGPoint(x: x, y: grid.maxY + 1), withAttributes: attributes)
+        }
+    }
+
+    private func drawLegend(grid: CGRect, dark: Bool) {
+        let barWidth = min(140, grid.width)
+        let bar = CGRect(x: grid.midX - barWidth / 2, y: grid.maxY + HeatmapView.columnLabelHeight + 2, width: barWidth, height: 6)
+        let steps = 40
+        for i in 0..<steps {
+            let fraction = Double(i) / Double(steps - 1)
+            color(for: minValue + fraction * (maxValue - minValue), dark: dark).setFill()
+            UIRectFill(CGRect(x: bar.minX + bar.width * CGFloat(i) / CGFloat(steps), y: bar.minY,
+                              width: bar.width / CGFloat(steps) + 0.5, height: bar.height))
+        }
+
+        let attributes: [NSAttributedString.Key: Any] = [.font: HeatmapView.labelFont, .foregroundColor: UIColor.secondaryLabel]
+        let low = GraphAnimator.compactNumber(minValue) as NSString
+        let high = GraphAnimator.compactNumber(maxValue) as NSString
+        let labelY = bar.maxY + 1
+        low.draw(at: CGPoint(x: bar.minX, y: labelY), withAttributes: attributes)
+        let highSize = high.size(withAttributes: attributes)
+        high.draw(at: CGPoint(x: bar.maxX - highSize.width, y: labelY), withAttributes: attributes)
+        if isDiverging {
+            let zero = "0" as NSString
+            let zeroX = bar.minX + bar.width * CGFloat(-minValue / (maxValue - minValue))
+            zero.draw(at: CGPoint(x: zeroX - zero.size(withAttributes: attributes).width / 2, y: labelY), withAttributes: attributes)
+        }
+    }
+
+    private func rightAligned(_ attributes: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .right
+        var result = attributes
+        result[.paragraphStyle] = style
+        return result
+    }
+
+    // MARK: colour
+
+    // Sequential blue 100 -> 700 (light mode: low recedes toward the light surface;
+    // dark mode flips the anchor so low recedes toward the dark surface).
+    private static let sequentialStops: [UInt32] = [0xcde2fb, 0x86b6ef, 0x3987e5, 0x1c5cab, 0x0d366b]
+    // Diverging arms from the neutral midpoint outwards.
+    private static let blueArmLight: [UInt32] = [0xf0efec, 0x9ec5f4, 0x3987e5, 0x184f95]
+    private static let redArmLight: [UInt32] = [0xf0efec, 0xf2b0aa, 0xe34948, 0x9e2a2a]
+    private static let blueArmDark: [UInt32] = [0x383835, 0x1c5cab, 0x3987e5, 0x9ec5f4]
+    private static let redArmDark: [UInt32] = [0x383835, 0x8f2a2a, 0xe34948, 0xf2b0aa]
+
+    private func color(for value: Double, dark: Bool) -> UIColor {
+        if isDiverging {
+            let extent = max(abs(minValue), abs(maxValue))
+            let fraction = min(1, abs(value) / extent)
+            let arm = value >= 0 ? (dark ? HeatmapView.blueArmDark : HeatmapView.blueArmLight)
+                                 : (dark ? HeatmapView.redArmDark : HeatmapView.redArmLight)
+            return HeatmapView.interpolate(arm, fraction)
+        }
+        let span = maxValue - minValue
+        let fraction = span > 0 ? (value - minValue) / span : 0.5
+        let stops = dark ? Array(HeatmapView.sequentialStops.reversed()) : HeatmapView.sequentialStops
+        return HeatmapView.interpolate(stops, fraction)
+    }
+
+    private static func interpolate(_ stops: [UInt32], _ fraction: Double) -> UIColor {
+        let position = max(0, min(1, fraction)) * Double(stops.count - 1)
+        let i = min(Int(position), stops.count - 2)
+        let f = CGFloat(position - Double(i))
+        func channel(_ hex: UInt32, _ shift: UInt32) -> CGFloat { return CGFloat((hex >> shift) & 0xff) / 255 }
+        let a = stops[i], b = stops[i + 1]
+        return UIColor(red: channel(a, 16) + (channel(b, 16) - channel(a, 16)) * f,
+                       green: channel(a, 8) + (channel(b, 8) - channel(a, 8)) * f,
+                       blue: channel(a, 0) + (channel(b, 0) - channel(a, 0)) * f,
+                       alpha: 1)
+    }
+
+    private static func dynamic(light: UInt32, dark: UInt32) -> UIColor {
+        return UIColor { traits in
+            let hex = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+                           blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+        }
+    }
+
+    // MARK: tap to read
+
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        let point = gesture.location(in: self)
+        let grid = gridRect
+        if grid.contains(point) {
+            let column = min(animator.columns - 1, Int((point.x - grid.minX) / (grid.width / CGFloat(animator.columns))))
+            let row = min(animator.rows - 1, Int((point.y - grid.minY) / (grid.height / CGFloat(animator.rows))))
+            select(column: column, row: row)
+        } else {
+            select(column: nil, row: nil)
+        }
+    }
+
+    // nil clears the selection.
+    func select(column: Int?, row: Int?) {
+        if let column = column, let row = row {
+            selectedCell = (column, row)
+        } else {
+            selectedCell = nil
+        }
+        updateReadout()
+        setNeedsDisplay()
+    }
+
+    private func updateReadout() {
+        guard let cell = selectedCell, cell.column < animator.columns, cell.row < animator.rows else {
+            readout.isHidden = true
+            return
+        }
+        let names = animator.axisNames
+        let value = values[cell.row * animator.columns + cell.column]
+        let valueText = value.map { GraphAnimator.compactNumber($0) } ?? "—"
+        readout.text = "  \(names.y) \(animator.rowLabel(cell.row)) · \(names.x) \(animator.columnLabel(cell.column)) · \(names.z) \(valueText)  "
+        readout.isHidden = false
+        setNeedsLayout()
+    }
+
+    // Tooltip-style: just above the tapped cell, or below it when there's no room.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let cell = selectedCell else { return }
+        let size = readout.sizeThatFits(CGSize(width: bounds.width - 8, height: 20))
+        let width = min(size.width, bounds.width - 8)
+        let target = cellRect(column: cell.column, row: cell.row, in: gridRect)
+        var y = target.minY - 24
+        if y < contentInsets.top - 8 {
+            y = target.maxY + 4
+        }
+        let x = min(max(4, target.midX - width / 2), bounds.width - 4 - width)
+        readout.frame = CGRect(x: x, y: y, width: width, height: 20)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        readout.layer.borderColor = UIColor.separator.cgColor
+        setNeedsDisplay()
+    }
+}
+
 struct SceneKitGraphView: UIViewRepresentable {
     var functionExpression: String
+    var animator: GraphAnimator? = nil
     var onDataGenerated: (([String: Float]) -> Void)?
     var selectedIndices: Set<String> = []
-    
+
+    final class Coordinator {
+        let animator: GraphAnimator
+        init(animator: GraphAnimator) {
+            self.animator = animator
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        return Coordinator(animator: animator ?? GraphAnimator(expression: functionExpression))
+    }
+
     func makeUIView(context: Context) -> SCNView {
-            let cs = CalculationService()
-            let service = ASTCalculationService()
+            let animator = context.coordinator.animator
             let scnView = SCNView()
             scnView.scene = SCNScene()
             scnView.allowsCameraControl = true
             scnView.autoenablesDefaultLighting = true
             scnView.backgroundColor = .clear
             
-            addAxes(to: scnView.scene!.rootNode)
+            addAxes(to: scnView.scene!.rootNode, axes: animator.axes())
             
-            let resolution = 51
-            var vertices = [SCNVector3]()
             var results: [String: Float] = [:]
-            var valid = [Bool]()
-            
-            // 元の式を保持
-            let baseExpression = functionExpression
-            
-            
-            
-            for y in 0..<resolution {
-                for x in 0..<resolution {
-                    let xf = Float(x) / Float(resolution - 1) * 10 - 5
-                    let yf = Float(y) / Float(resolution - 1) * 10 - 5
-                    
-                    // 毎回元の式から新しく置換する
-                    var currentExpr = baseExpression
-                        .replacingOccurrences(of: "x", with: "(\(xf))") // 括弧をつけると負の数でも安全
-                        .replacingOccurrences(of: "y", with: "(\(yf))")
-                    
-   
-                    
-                    var zf: Float = 0.0
-                    var isValid = false
-                    do {
-                        let result = try service.evaluate(currentExpr)
-                        if result.isFinite {
-                            zf = Float(result)
-                            // ✅ clamp to [-5, 5] i personally like withough clamp but ..
-                            zf = max(-5.0, min(5.0, zf))
-                            isValid = true
-                        } else {
-                            zf = 0.0 // or skip point
-                        }
-                    } catch {
-                        print("Error evaluating formula:", error)
-                        print("res is nil", "\(x),\(y)")
-                        zf = 0.0 // or skip point
-                    }
-
-                    // Always append exactly one entry per (x,y) so `vertices`/`valid`
-                    // stay perfectly aligned with the i = y * resolution + x indexing
-                    // used below — appending conditionally caused index-out-of-range
-                    // crashes whenever parsing/evaluation failed for a point.
-                    vertices.append(SCNVector3(xf, zf, yf))
-                    valid.append(isValid)
-                    results["\(x),\(y)"] = zf
-                }
-            }
-            
-            var indices = [Int32]()
-            
-            for y in 0..<resolution-1 {
-                for x in 0..<resolution-1 {
-                    let i = y * resolution + x
-                    
-                    let i0 = i
-                    let i1 = i + 1
-                    let i2 = i + resolution
-                    let i3 = i + resolution + 1
-
-                    // Defensive bounds guard: if vertices/valid ever end up shorter
-                    // than resolution*resolution again, skip instead of crashing.
-                    guard i3 < valid.count else { continue }
-
-                    // ❌ Skip if any corner is invalid
-                    if !valid[i0] || !valid[i1] || !valid[i2] || !valid[i3] {
-                        continue
-                    }
-                    
-                    // ✅ Add triangles
-                    indices.append(contentsOf: [
-                        Int32(i0), Int32(i2), Int32(i1),
-                        Int32(i1), Int32(i2), Int32(i3)
-                    ])
-                }
-            }
-            
-            let source = SCNGeometrySource(vertices: vertices)
-            let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-            let geometry = SCNGeometry(sources: [source], elements: [element])
+            let geometry = animator.makeGeometry(results: &results)
             
             let material = SCNMaterial()
             material.diffuse.contents = UIColor.systemCyan.withAlphaComponent(0.8) // 少し透けさせる
             material.specular.contents = UIColor(white: 0.2, alpha: 0.8)
             material.isDoubleSided = true
+            if animator.isScatter {
+                // points have no meaningful normals to light
+                material.lightingModel = .constant
+                material.diffuse.contents = UIColor.systemOrange
+            }
             geometry.materials = [material]
             
             let node = SCNNode(geometry: geometry)
@@ -136,21 +782,17 @@ struct SceneKitGraphView: UIViewRepresentable {
             node.name = "GraphNode"
             
             scnView.scene?.rootNode.addChildNode(node)
+            animator.graphNode = node
             
             DispatchQueue.main.async {
                 self.onDataGenerated?(results)
             }
             
-        
-            
             return scnView
-
-    
-
     }
     
     // 軸を追加するヘルパー関数
-    private func addAxes(to rootNode: SCNNode) {
+    private func addAxes(to rootNode: SCNNode, axes: GraphAxes) {
         let axisLength: Float = 10.0
         let radius: CGFloat = 0.02
         let tickLength: CGFloat = 0.025
@@ -173,119 +815,62 @@ struct SceneKitGraphView: UIViewRepresentable {
             rootNode.addChildNode(node)
         }
 
-        // すべて原点 (0,0,0) を中心に配置
-        let center = SCNVector3(0, 0, 0)
+        // Formulas: axes cross at the origin. Data: they run along the box's edges
+        // (cross = -5) so they don't cut through the surface.
+        let c = axes.cross
 
         // X軸 (赤)
         let xNode = SCNNode(geometry: SCNCylinder(radius: radius, height: CGFloat(axisLength)))
         xNode.geometry?.firstMaterial?.diffuse.contents = UIColor.red
         xNode.eulerAngles.z = Float.pi / 2
-        xNode.position = center
+        xNode.position = SCNVector3(0, c, c)
         rootNode.addChildNode(xNode)
-        createText("X", color: .red, pos: SCNVector3(5.5, 0, 0), size: 0.5)
+        createText(axes.names.x, color: .red, pos: SCNVector3(5.5, c, c), size: 0.5)
 
         // Z軸 (緑: 高さ) -> SceneKitのY方向
         let zNode = SCNNode(geometry: SCNCylinder(radius: radius, height: CGFloat(axisLength)))
         zNode.geometry?.firstMaterial?.diffuse.contents = UIColor.green
-        zNode.position = center
+        zNode.position = SCNVector3(c, 0, c)
         rootNode.addChildNode(zNode)
-        createText("Z", color: .green, pos: SCNVector3(0, 5.5, 0), size: 0.5)
+        createText(axes.names.z, color: .green, pos: SCNVector3(c, 5.5, c), size: 0.5)
 
         // Y軸 (青: 奥行き) -> SceneKitのZ方向
         let yNode = SCNNode(geometry: SCNCylinder(radius: radius, height: CGFloat(axisLength)))
         yNode.geometry?.firstMaterial?.diffuse.contents = UIColor.blue
         yNode.eulerAngles.x = Float.pi / 2
-        yNode.position = center
+        yNode.position = SCNVector3(c, c, 0)
         rootNode.addChildNode(yNode)
-        createText("Y", color: .blue, pos: SCNVector3(0, 0, 5.5), size: 0.5)
+        createText(axes.names.y, color: .blue, pos: SCNVector3(c, c, 5.5), size: 0.5)
 
-        // 目盛りループ
-        for i in stride(from: -5, through: 5, by: 1) {
-            if i == 0 { continue }
-            let val = Float(i)
-            
-            // X軸
+        // 目盛り
+        for tick in axes.x {
             let xTick = SCNNode(geometry: SCNBox(width: CGFloat(tickLength), height: 0.2, length: 0.05, chamferRadius: 0))
-            xTick.position = SCNVector3(val, 0, 0)
+            xTick.position = SCNVector3(tick.position, c, c)
             rootNode.addChildNode(xTick)
-            createText("\(i)", color: .red, pos: SCNVector3(val, -0.4, 0))
-            
-            // Z軸 (高さ)
-            let zTick = SCNNode(geometry: SCNBox(width: 0.2, height: CGFloat(tickLength), length: 0.05, chamferRadius: 0))
-            zTick.position = SCNVector3(0, val, 0)
-            rootNode.addChildNode(zTick)
-            createText("\(i)", color: .green, pos: SCNVector3(-0.6, val, 0))
+            createText(tick.label, color: .red, pos: SCNVector3(tick.position, c - 0.4, c))
+        }
 
-            // Y軸 (奥行き)
+        // Z軸 (高さ)
+        for tick in axes.z {
+            let zTick = SCNNode(geometry: SCNBox(width: 0.2, height: CGFloat(tickLength), length: 0.05, chamferRadius: 0))
+            zTick.position = SCNVector3(c, tick.position, c)
+            rootNode.addChildNode(zTick)
+            createText(tick.label, color: .green, pos: SCNVector3(c - 0.6, tick.position, c))
+        }
+
+        // Y軸 (奥行き)
+        for tick in axes.y {
             let yTick = SCNNode(geometry: SCNBox(width: 0.05, height: 0.2, length: CGFloat(tickLength), chamferRadius: 0))
-            yTick.position = SCNVector3(0, 0, val)
+            yTick.position = SCNVector3(c, c, tick.position)
             rootNode.addChildNode(yTick)
-            createText("\(i)", color: .blue, pos: SCNVector3(0, -0.4, val))
+            createText(tick.label, color: .blue, pos: SCNVector3(c, c - 0.4, tick.position))
         }
     }
     
-//    func updateUIView(_ uiView: SCNView, context: Context) {
-//        guard let graphNode = uiView.scene?.rootNode.childNode(withName: "GraphNode", recursively: true),
-//              let geometry = graphNode.geometry else { return }
-//        
-//        graphNode.childNode(withName: "SelectionContainer", recursively: true)?.removeFromParentNode()
-//        
-//        let selectionContainer = SCNNode()
-//        selectionContainer.name = "SelectionContainer"
-//        graphNode.addChildNode(selectionContainer)
-//        
-//        for indexStr in selectedIndices {
-//            let components = indexStr.split(separator: ",")
-//            if components.count == 2, let x = Int(components[0]), let y = Int(components[1]) {
-//                let resolution: Float = 50
-//                let xf = Float(x) / (resolution - 1) * 10 - 5
-//                let yf = Float(y) / (resolution - 1) * 10 - 5
-//                let zf = sin(xf) * cos(yf)
-//                
-//                let dot = SCNSphere(radius: 0.08)
-//                dot.firstMaterial?.diffuse.contents = UIColor.systemRed
-//                let dotNode = SCNNode(geometry: dot)
-//                dotNode.position = SCNVector3(xf, zf, yf)
-//                selectionContainer.addChildNode(dotNode)
-//            }
-//        }
-//    }
+    // Selection dots live in GraphAnimator so they can follow the surface as t moves.
     func updateUIView(_ uiView: SCNView, context: Context) {
-        guard let graphNode = uiView.scene?.rootNode.childNode(withName: "GraphNode", recursively: true) else { return }
-        
-        let cs = CalculationService()
-        let baseExpression = functionExpression
-        
-        graphNode.childNode(withName: "SelectionContainer", recursively: true)?.removeFromParentNode()
-        
-        let selectionContainer = SCNNode()
-        selectionContainer.name = "SelectionContainer"
-        graphNode.addChildNode(selectionContainer)
-        
-        for indexStr in selectedIndices {
-            let components = indexStr.split(separator: ",")
-            if components.count == 2, let x = Int(components[0]), let y = Int(components[1]) {
-                let resolution: Float = 51
-                let xf = Float(x) / (resolution - 1) * 10 - 5
-                let yf = Float(y) / (resolution - 1) * 10 - 5
-                
-                var currentExpr = baseExpression
-                    .replacingOccurrences(of: "x", with: "(\(xf))")
-                    .replacingOccurrences(of: "y", with: "(\(yf))")
-                
-                let res = cs.execute(expression: currentExpr)
-                let zf = Float(Double(res ?? "") ?? 0.0)
-                
-                let dot = SCNSphere(radius: 0.1)
-                dot.firstMaterial?.diffuse.contents = UIColor.systemRed
-                let dotNode = SCNNode(geometry: dot)
-                dotNode.position = SCNVector3(xf, zf, yf)
-                selectionContainer.addChildNode(dotNode)
-            }
-        }
+        context.coordinator.animator.selectedIndices = selectedIndices
     }
-
-
 
 }
 
@@ -308,6 +893,13 @@ struct ContentView: View {
 class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate,UITextFieldDelegate,UITextViewDelegate,MFMailComposeViewControllerDelegate,UICollectionViewDelegateFlowLayout,UIDocumentPickerDelegate,UIGestureRecognizerDelegate{
     
     var hostingController: UIHostingController<SceneKitGraphView>?
+    var graphAnimator: GraphAnimator?
+    var graphExpression: String?
+    weak var graphPlayButton: UIButton?
+    weak var graphTimeSlider: UISlider?
+    weak var graphTimeLabel: UILabel?
+    weak var graphHeatmapView: HeatmapView?
+    weak var graphModeButton: UIButton?
     var selectedStrings: Set<String> = []
 
     var idx:Int?
@@ -2291,11 +2883,11 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
     @objc func graphViewAlert(){
         //new graph creation feature
         var title = "3D Graph Visualization"
-        var message = "Enter a function expression (e.g., sin(x) * cos(y))"
+        var message = "Enter a function of x and y (e.g., sin(x) * cos(y)). Add t to animate it (e.g., sin(x - t) * cos(y)), or enter a cell range (e.g., B2:M20) to plot sheet data."
         var display = "Display"
         var cancel = "Cancel"
         var invalidTitle = "Invalid Input"
-        var invalidMessage = "Expression must contain both x and y."
+        var invalidMessage = "The expression couldn't be read. Use x and y (and optionally t), e.g. sin(x - t) * cos(y). A cell range needs at least 2×2 cells with numbers, e.g. B2:M20."
         var ok = "OK"
 
         let locationstr = (NSLocale.preferredLanguages[0] as String?)!
@@ -2303,38 +2895,38 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
         if locationstr.contains("fr")
         {
             title = "Visualisation graphique 3D"
-            message = "Entrez une expression de fonction (ex : sin(x) * cos(y))"
+            message = "Entrez une fonction de x et y (ex : sin(x) * cos(y)). Ajoutez t pour l'animer (ex : sin(x - t) * cos(y)), ou saisissez une plage de cellules (ex : B2:M20) pour tracer les données de la feuille."
             display = "Afficher"
             cancel = "Annuler"
             invalidTitle = "Entrée invalide"
-            invalidMessage = "L'expression doit contenir x et y."
+            invalidMessage = "Expression illisible. Utilisez x et y (et éventuellement t), ex : sin(x - t) * cos(y). Une plage doit contenir au moins 2×2 cellules avec des nombres, ex : B2:M20."
             ok = "OK"
         }else if locationstr.contains("de")
         {
             title = "3D-Grafikvisualisierung"
-            message = "Geben Sie einen Funktionsausdruck ein (z. B. sin(x) * cos(y))"
+            message = "Geben Sie eine Funktion von x und y ein (z. B. sin(x) * cos(y)). Fügen Sie t hinzu, um sie zu animieren (z. B. sin(x - t) * cos(y)), oder einen Zellbereich (z. B. B2:M20), um Tabellendaten darzustellen."
             display = "Anzeigen"
             cancel = "Abbrechen"
             invalidTitle = "Ungültige Eingabe"
-            invalidMessage = "Der Ausdruck muss sowohl x als auch y enthalten."
+            invalidMessage = "Der Ausdruck konnte nicht gelesen werden. Verwenden Sie x und y (optional t), z. B. sin(x - t) * cos(y). Ein Zellbereich braucht mindestens 2×2 Zellen mit Zahlen, z. B. B2:M20."
             ok = "OK"
         }else if locationstr.contains("da")
         {
             title = "3D-grafvisualisering"
-            message = "Indtast et funktionsudtryk (f.eks. sin(x) * cos(y))"
+            message = "Indtast en funktion af x og y (f.eks. sin(x) * cos(y)). Tilføj t for at animere den (f.eks. sin(x - t) * cos(y)), eller et celleområde (f.eks. B2:M20) for at plotte arkets data."
             display = "Vis"
             cancel = "Annuller"
             invalidTitle = "Ugyldigt input"
-            invalidMessage = "Udtrykket skal indeholde både x og y."
+            invalidMessage = "Udtrykket kunne ikke læses. Brug x og y (og evt. t), f.eks. sin(x - t) * cos(y). Et celleområde skal have mindst 2×2 celler med tal, f.eks. B2:M20."
             ok = "OK"
         }else if locationstr.contains("es")
         {
             title = "Visualización de gráfico 3D"
-            message = "Introduce una expresión de función (p. ej., sin(x) * cos(y))"
+            message = "Introduce una función de x e y (p. ej., sin(x) * cos(y)). Añade t para animarla (p. ej., sin(x - t) * cos(y)), o un rango de celdas (p. ej., B2:M20) para graficar los datos de la hoja."
             display = "Mostrar"
             cancel = "Cancelar"
             invalidTitle = "Entrada no válida"
-            invalidMessage = "La expresión debe contener tanto x como y."
+            invalidMessage = "No se pudo leer la expresión. Usa x e y (y opcionalmente t), p. ej., sin(x - t) * cos(y). Un rango necesita al menos 2×2 celdas con números, p. ej., B2:M20."
             ok = "OK"
         }
 
@@ -2344,9 +2936,12 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
             preferredStyle: .alert
         )
 
+        let selectedRange = selectedRangeText()
         alert.addTextField { textField in
             textField.placeholder = "sin(x) * cos(y)"
-            textField.text = "sin(x) * cos(y)"
+            textField.text = selectedRange ?? "sin(x) * cos(y)"
+            textField.autocapitalizationType = .none
+            textField.autocorrectionType = .no
         }
 
         // [weak self, weak alert] -- capturing `alert` itself (to read its own text
@@ -2358,22 +2953,32 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
         // runs on every viewDidAppear, this alone was enough to leak the whole
         // PlaygroundViewController on every single open, independent of the
         // navigation-level fixes elsewhere.
+        let showError: () -> Void = { [weak self] in
+            let errorAlert = UIAlertController(
+                    title: invalidTitle,
+                    message: invalidMessage,
+                    preferredStyle: .alert
+                )
+                errorAlert.addAction(UIAlertAction(title: ok, style: .default) { [weak self] _ in
+                    self?.graphViewAlert()
+                })
+                self?.present(errorAlert, animated: true)
+        }
+
         let showAction = UIAlertAction(title: display, style: .default) { [weak self, weak alert] _ in
             guard let self = self else { return }
             if let expression = alert?.textFields?.first?.text {
-                if expression.contains("x") && expression.contains("y"){
+                let range = self.parseCellRange(expression)
+                if let range = range, range.lastColumn - range.firstColumn == 2 {
+                    // 3 columns could be a narrow grid or an X / Y / value list -- ask.
+                    self.askGridOrList(range: range, showError: showError)
+                } else if let range = range, let data = self.makeSheetDataGrid(range: range) {
+                    self.setupDataGraphView(animator: GraphAnimator(data: data), title: data.range)
+                } else if range == nil && GraphAnimator.isValidExpression(expression) {
                     print("User entered: \(expression)")
                     self.setupGraphView(expression: expression)
                 }else{
-                    let errorAlert = UIAlertController(
-                            title: invalidTitle,
-                            message: invalidMessage,
-                            preferredStyle: .alert
-                        )
-                        errorAlert.addAction(UIAlertAction(title: ok, style: .default) { [weak self] _ in
-                            self?.graphViewAlert()
-                        })
-                        self.present(errorAlert, animated: true)
+                    showError()
                 }
             }
         }
@@ -2387,6 +2992,68 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
     }
     
  
+    func askGridOrList(range: (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int), showError: @escaping () -> Void) {
+        var title = "How is this data laid out?"
+        var message = "Grid: the cells are the values.\nList: one record per row — X, Y, value."
+        var grid = "Grid"
+        var listSum = "List (sum duplicates)"
+        var listAverage = "List (average duplicates)"
+        var cancel = "Cancel"
+
+        let locationstr = (NSLocale.preferredLanguages[0] as String?)!
+        if locationstr.contains("fr") {
+            title = "Comment ces données sont-elles organisées ?"
+            message = "Grille : les cellules sont les valeurs.\nListe : un enregistrement par ligne — X, Y, valeur."
+            grid = "Grille"
+            listSum = "Liste (additionner les doublons)"
+            listAverage = "Liste (moyenne des doublons)"
+            cancel = "Annuler"
+        } else if locationstr.contains("de") {
+            title = "Wie sind diese Daten aufgebaut?"
+            message = "Raster: Die Zellen sind die Werte.\nListe: ein Datensatz pro Zeile — X, Y, Wert."
+            grid = "Raster"
+            listSum = "Liste (Duplikate summieren)"
+            listAverage = "Liste (Duplikate mitteln)"
+            cancel = "Abbrechen"
+        } else if locationstr.contains("da") {
+            title = "Hvordan er dataene opstillet?"
+            message = "Gitter: cellerne er værdierne.\nListe: én post pr. række — X, Y, værdi."
+            grid = "Gitter"
+            listSum = "Liste (summér dubletter)"
+            listAverage = "Liste (gennemsnit af dubletter)"
+            cancel = "Annuller"
+        } else if locationstr.contains("es") {
+            title = "¿Cómo están organizados estos datos?"
+            message = "Cuadrícula: las celdas son los valores.\nLista: un registro por fila — X, Y, valor."
+            grid = "Cuadrícula"
+            listSum = "Lista (sumar duplicados)"
+            listAverage = "Lista (promediar duplicados)"
+            cancel = "Cancelar"
+        }
+
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: grid, style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            if let data = self.makeSheetDataGrid(range: range) {
+                self.setupDataGraphView(animator: GraphAnimator(data: data), title: data.range)
+            } else {
+                showError()
+            }
+        })
+        for average in [false, true] {
+            alert.addAction(UIAlertAction(title: average ? listAverage : listSum, style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                if let animator = self.makeSheetListAnimator(range: range, average: average) {
+                    self.setupDataGraphView(animator: animator, title: self.rangeText(range))
+                } else {
+                    showError()
+                }
+            })
+        }
+        alert.addAction(UIAlertAction(title: cancel, style: .cancel, handler: nil))
+        present(alert, animated: true, completion: nil)
+    }
+
     func setupGraphView(expression:String) {
             var graphData: [String: Float] = [:]
             self.content = [] // クラスのプロパティを初期化
@@ -2397,7 +3064,12 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
             self.tcolor = []
             self.bgcolor = []
 
-        let swiftUIView = SceneKitGraphView(functionExpression: expression) { data in
+        tearDownHostingControllerIfPresent()
+        let animator = GraphAnimator(expression: expression)
+        self.graphAnimator = animator
+        self.graphExpression = expression
+
+        let swiftUIView = SceneKitGraphView(functionExpression: expression, animator: animator) { data in
                 graphData = data
                 //sort is needed for keeping constistancy
                 for key in data.keys.sorted() {
@@ -2409,9 +3081,10 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
                            let colNum = Int(components[0]),
                            let rowNum = Int(components[1]) {
                             
-                            let excelCol = ExcelHelper().GetExcelColumnName(columnNumber: colNum)
+                            // Data starts at B2 (row 1 / column A hold the axis values).
+                            let excelCol = ExcelHelper().GetExcelColumnName(columnNumber: colNum + 2)
                             
-                            let excelRow = rowNum
+                            let excelRow = rowNum + 2
                             
                             self.locationInExcel.append("\(excelCol)\(excelRow)")
                             
@@ -2460,7 +3133,7 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
             
            
          
-                self.content.append(expression)
+                self.content.append(self.graphHeaderText(expression: expression, animator: animator))
                 self.locationInExcel.append("A1")
                 self.location.append("1,1") // 管理用インデックス
                 self.textsize.append(String(self.selectingSize))
@@ -2481,7 +3154,24 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
                 self.myCollectionView.reloadData()
                 
             }
-            
+
+            presentGraphOverlay(swiftUIView, title: expression, animator: animator)
+        }
+
+    // Plots a block of existing sheet cells as-is. Unlike setupGraphView this never
+    // writes to the sheet.
+    func setupDataGraphView(animator: GraphAnimator, title: String) {
+        tearDownHostingControllerIfPresent()
+        self.graphAnimator = animator
+        self.graphExpression = nil
+
+        let swiftUIView = SceneKitGraphView(functionExpression: title, animator: animator, onDataGenerated: nil)
+        presentGraphOverlay(swiftUIView, title: title, animator: animator)
+    }
+
+    // Shared by the formula and sheet-data graphs: the draggable overlay with its
+    // close button, caption, and (for formulas using t) the playback controls.
+    func presentGraphOverlay(_ swiftUIView: SceneKitGraphView, title: String, animator: GraphAnimator) {
             let hc = UIHostingController(rootView: swiftUIView)
             self.hostingController = hc
 
@@ -2496,9 +3186,27 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
                 hc.view.heightAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.5)
             ])
             hc.didMove(toParent: self)
+
+            // Heatmap sits over the 3D view (hidden until toggled); the buttons and
+            // caption added below stay on top of either.
+            if animator.supportsHeatmap {
+                let heatmap = HeatmapView(animator: animator)
+                heatmap.contentInsets.bottom = animator.usesTime ? 74 : 36
+                heatmap.isHidden = true
+                heatmap.translatesAutoresizingMaskIntoConstraints = false
+                hc.view.addSubview(heatmap)
+                NSLayoutConstraint.activate([
+                    heatmap.topAnchor.constraint(equalTo: hc.view.topAnchor),
+                    heatmap.bottomAnchor.constraint(equalTo: hc.view.bottomAnchor),
+                    heatmap.leadingAnchor.constraint(equalTo: hc.view.leadingAnchor),
+                    heatmap.trailingAnchor.constraint(equalTo: hc.view.trailingAnchor)
+                ])
+                graphHeatmapView = heatmap
+            }
             
             //
             let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            panGesture.delegate = self
             hc.view.addGestureRecognizer(panGesture)
             hc.view.isUserInteractionEnabled = true
 
@@ -2531,11 +3239,31 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
                 dragButton.widthAnchor.constraint(equalToConstant: 30),
                 dragButton.heightAnchor.constraint(equalToConstant: 30)
             ])
+
+            if animator.supportsHeatmap {
+                // ▦ = switch to heatmap, 3D = switch back
+                let modeButton = UIButton(type: .system)
+                modeButton.setTitle("▦", for: .normal)
+                modeButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+                modeButton.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+                modeButton.setTitleColor(.white, for: .normal)
+                modeButton.layer.cornerRadius = 15
+                modeButton.translatesAutoresizingMaskIntoConstraints = false
+                modeButton.addTarget(self, action: #selector(toggleGraphMode), for: .touchUpInside)
+                hc.view.addSubview(modeButton)
+                NSLayoutConstraint.activate([
+                    modeButton.topAnchor.constraint(equalTo: hc.view.topAnchor, constant: 8),
+                    modeButton.trailingAnchor.constraint(equalTo: dragButton.leadingAnchor, constant: -8),
+                    modeButton.widthAnchor.constraint(equalToConstant: 30),
+                    modeButton.heightAnchor.constraint(equalToConstant: 30)
+                ])
+                graphModeButton = modeButton
+            }
         
         
             // 1. ラベルの作成
             let expressionLabel = UILabel()
-            expressionLabel.text = expression // 渡されている数式を入れる
+            expressionLabel.text = title // 数式 or セル範囲
             expressionLabel.textColor = .white
             expressionLabel.backgroundColor = UIColor.black.withAlphaComponent(0.4) // 背景を少し暗くして読みやすく
             expressionLabel.font = .systemFont(ofSize: 12, weight: .medium)
@@ -2553,6 +3281,10 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
                 expressionLabel.trailingAnchor.constraint(equalTo: hc.view.trailingAnchor, constant: -8),
                 expressionLabel.heightAnchor.constraint(equalToConstant: 20)
             ])
+
+            if animator.usesTime {
+                addGraphTimeControls(to: hc.view, above: expressionLabel)
+            }
 
         }
     
@@ -2574,8 +3306,377 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
             }
         }
 
+        // ▶︎/❚❚ + t slider + "t = 1.23" readout, only for formulas that use t.
+        func addGraphTimeControls(to container: UIView, above anchorView: UIView) {
+            let playButton = UIButton(type: .system)
+            playButton.setTitle("▶︎", for: .normal)
+            playButton.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+            playButton.setTitleColor(.white, for: .normal)
+            playButton.layer.cornerRadius = 15
+            playButton.translatesAutoresizingMaskIntoConstraints = false
+            playButton.addTarget(self, action: #selector(toggleGraphPlayback), for: .touchUpInside)
+
+            let slider = UISlider()
+            slider.minimumValue = Float(GraphAnimator.timeRange.lowerBound)
+            slider.maximumValue = Float(GraphAnimator.timeRange.upperBound)
+            slider.value = 0
+            slider.translatesAutoresizingMaskIntoConstraints = false
+            slider.addTarget(self, action: #selector(graphTimeSliderChanged(_:)), for: .valueChanged)
+            slider.addTarget(self, action: #selector(graphTimeSliderReleased(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+
+            let timeLabel = UILabel()
+            timeLabel.textColor = .white
+            timeLabel.backgroundColor = UIColor.black.withAlphaComponent(0.4)
+            timeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            timeLabel.textAlignment = .center
+            timeLabel.layer.cornerRadius = 4
+            timeLabel.clipsToBounds = true
+            timeLabel.translatesAutoresizingMaskIntoConstraints = false
+
+            container.addSubview(playButton)
+            container.addSubview(slider)
+            container.addSubview(timeLabel)
+
+            NSLayoutConstraint.activate([
+                playButton.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+                playButton.bottomAnchor.constraint(equalTo: anchorView.topAnchor, constant: -8),
+                playButton.widthAnchor.constraint(equalToConstant: 30),
+                playButton.heightAnchor.constraint(equalToConstant: 30),
+
+                slider.leadingAnchor.constraint(equalTo: playButton.trailingAnchor, constant: 8),
+                slider.centerYAnchor.constraint(equalTo: playButton.centerYAnchor),
+                slider.trailingAnchor.constraint(equalTo: timeLabel.leadingAnchor, constant: -8),
+
+                timeLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+                timeLabel.centerYAnchor.constraint(equalTo: playButton.centerYAnchor),
+                timeLabel.widthAnchor.constraint(equalToConstant: 64),
+                timeLabel.heightAnchor.constraint(equalToConstant: 20)
+            ])
+
+            graphPlayButton = playButton
+            graphTimeSlider = slider
+            graphTimeLabel = timeLabel
+            updateGraphTimeLabel(GraphAnimator.timeRange.lowerBound)
+
+            graphAnimator?.onTimeChanged = { [weak self] time in
+                self?.graphTimeSlider?.value = Float(time)
+                self?.updateGraphTimeLabel(time)
+                if let heatmap = self?.graphHeatmapView, !heatmap.isHidden {
+                    heatmap.reload()
+                }
+            }
+        }
+
+        @objc func toggleGraphMode() {
+            guard let heatmap = graphHeatmapView else { return }
+            heatmap.isHidden.toggle()
+            if !heatmap.isHidden {
+                heatmap.reload()
+            }
+            graphModeButton?.setTitle(heatmap.isHidden ? "▦" : "3D", for: .normal)
+        }
+
+        func updateGraphTimeLabel(_ time: Double) {
+            graphTimeLabel?.text = String(format: "t = %.2f", time)
+        }
+
+        @objc func toggleGraphPlayback() {
+            guard let animator = graphAnimator else { return }
+            if animator.isPlaying {
+                animator.pause()
+                refreshGridFromGraph()
+            } else {
+                animator.play()
+            }
+            graphPlayButton?.setTitle(animator.isPlaying ? "❚❚" : "▶︎", for: .normal)
+        }
+
+        @objc func graphTimeSliderReleased(_ slider: UISlider) {
+            refreshGridFromGraph()
+        }
+
+        // "B2:M20" -> grid (item, section) bounds, A = 1 / row 1 = 1. nil if it isn't a range.
+        func parseCellRange(_ text: String) -> (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int)? {
+            let cleaned = text.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "$", with: "").uppercased()
+            let pattern = "^([A-Z]{1,3})([0-9]+):([A-Z]{1,3})([0-9]+)$"
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)),
+                  match.numberOfRanges == 5 else { return nil }
+            func group(_ i: Int) -> String {
+                return Range(match.range(at: i), in: cleaned).map { String(cleaned[$0]) } ?? ""
+            }
+            let c1 = excelColumnToIndex(group(1)), c2 = excelColumnToIndex(group(3))
+            guard let r1 = Int(group(2)), let r2 = Int(group(4)), r1 > 0, r2 > 0 else { return nil }
+            return (min(c1, c2), min(r1, r2), max(c1, c2), max(r1, r2))
+        }
+
+        // Bounding range of the current multi-cell selection, to prefill the graph prompt.
+        func selectedRangeText() -> String? {
+            let cells = tempRangeSelected.filter { $0.item > 0 && $0.section > 0 }
+            guard cells.count > 1,
+                  let minCol = cells.map({ $0.item }).min(), let maxCol = cells.map({ $0.item }).max(),
+                  let minRow = cells.map({ $0.section }).min(), let maxRow = cells.map({ $0.section }).max(),
+                  minCol != maxCol, minRow != maxRow else { return nil }
+            return "\(indexToExcelColumn(minCol))\(minRow):\(indexToExcelColumn(maxCol))\(maxRow)"
+        }
+
+        // Reads the block's displayed values (formula results where there are formulas).
+        // A first row / first column with no numbers but some text is taken as labels.
+        // nil if what's left can't make at least one 2×2 patch of surface.
+        func makeSheetDataGrid(range selectedRange: (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int)) -> SheetDataGrid? {
+            let maxSide = 200
+            // Selections are often generous (B2:C200 over 51 filled rows); the blank
+            // margin would otherwise squeeze the real data into one corner of the box.
+            guard (selectedRange.lastColumn - selectedRange.firstColumn + 1) * (selectedRange.lastRow - selectedRange.firstRow + 1) <= 1_000_000,
+                  let (range, raw) = trimEmptyEdges(selectedRange, readSheetBlock(selectedRange)) else { return nil }
+            var columns = range.lastColumn - range.firstColumn + 1
+            var rows = range.lastRow - range.firstRow + 1
+            guard columns >= 2, rows >= 2, columns <= maxSide + 1, rows <= maxSide + 1 else { return nil }
+
+            let numbers = raw.map { $0.map(sheetNumber) }
+
+            let hasHeaderRow = (1..<columns).allSatisfy { numbers[0][$0] == nil } && (1..<columns).contains { !raw[0][$0].isEmpty }
+            let hasHeaderColumn = (1..<rows).allSatisfy { numbers[$0][0] == nil } && (1..<rows).contains { !raw[$0][0].isEmpty }
+            let rowOffset = hasHeaderRow ? 1 : 0
+            let columnOffset = hasHeaderColumn ? 1 : 0
+            columns -= columnOffset
+            rows -= rowOffset
+            guard columns >= 2, rows >= 2, columns <= maxSide, rows <= maxSide else { return nil }
+
+            var values: [Double?] = []
+            for r in 0..<rows {
+                for c in 0..<columns {
+                    values.append(numbers[r + rowOffset][c + columnOffset])
+                }
+            }
+            let hasPatch = (0..<rows-1).contains { r in
+                (0..<columns-1).contains { c in
+                    values[r * columns + c] != nil && values[r * columns + c + 1] != nil &&
+                    values[(r + 1) * columns + c] != nil && values[(r + 1) * columns + c + 1] != nil
+                }
+            }
+            let present = values.compactMap { $0 }
+            guard hasPatch, let minValue = present.min(), let maxValue = present.max() else { return nil }
+
+            let firstDataColumn = range.firstColumn + columnOffset
+            let firstDataRow = range.firstRow + rowOffset
+            let columnLabels = (0..<columns).map { c -> String in
+                hasHeaderRow ? raw[0][c + columnOffset] : indexToExcelColumn(firstDataColumn + c)
+            }
+            let rowLabels = (0..<rows).map { r -> String in
+                hasHeaderColumn ? raw[r + rowOffset][0] : String(firstDataRow + r)
+            }
+
+            return SheetDataGrid(range: rangeText(range),
+                                 sheetOrigin: (firstDataColumn, firstDataRow),
+                                 columns: columns, rows: rows, values: values,
+                                 columnLabels: columnLabels, rowLabels: rowLabels,
+                                 minValue: minValue, maxValue: maxValue)
+        }
+
+        // Drops blank rows/columns around the block. nil if it's entirely blank.
+        func trimEmptyEdges(_ range: (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int), _ block: [[String]]) -> ((firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int), [[String]])? {
+            var range = range
+            var raw = block
+            while let last = raw.last, last.allSatisfy({ $0.isEmpty }) { raw.removeLast(); range.lastRow -= 1 }
+            while let first = raw.first, first.allSatisfy({ $0.isEmpty }) { raw.removeFirst(); range.firstRow += 1 }
+            guard !raw.isEmpty else { return nil }
+            while raw[0].count > 1, raw.allSatisfy({ $0.last!.isEmpty }) {
+                raw = raw.map { Array($0.dropLast()) }
+                range.lastColumn -= 1
+            }
+            while raw[0].count > 1, raw.allSatisfy({ $0.first!.isEmpty }) {
+                raw = raw.map { Array($0.dropFirst()) }
+                range.firstColumn += 1
+            }
+            return (range, raw)
+        }
+
+        func rangeText(_ range: (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int)) -> String {
+            return "\(indexToExcelColumn(range.firstColumn))\(range.firstRow):\(indexToExcelColumn(range.lastColumn))\(range.lastRow)"
+        }
+
+        // Displayed text of every cell in the block, [row][column], trimmed ("" if empty).
+        // Formula cells give their calculated result.
+        func readSheetBlock(_ range: (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int)) -> [[String]] {
+            var contentIndex: [String: Int] = [:]
+            for (i, loc) in location.enumerated() { contentIndex[loc] = i }
+            var formulaIndex: [String: Int] = [:]
+            for (i, loc) in f_location.enumerated() { formulaIndex[loc] = i }
+
+            func text(_ column: Int, _ row: Int) -> String {
+                let loc = "\(column),\(row)"
+                if let i = formulaIndex[loc], i < f_calculated.count {
+                    return f_calculated[i].trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if let i = contentIndex[loc], i < content.count {
+                    return content[i].trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return ""
+            }
+            return (range.firstRow...range.lastRow).map { r in
+                (range.firstColumn...range.lastColumn).map { c in text(c, r) }
+            }
+        }
+
+        // "1,234" / "$12.50" -> number; nil for text, blanks, "Error" etc.
+        func sheetNumber(_ text: String) -> Double? {
+            var cleaned = text.replacingOccurrences(of: ",", with: "")
+            if let first = cleaned.first, "$¥€£".contains(first) { cleaned.removeFirst() }
+            guard let value = Double(cleaned), value.isFinite else { return nil }
+            return value
+        }
+
+        // A 3-column list (X, Y, value), one record per row, optionally under a header row.
+        // Text or repeating X/Y values are pivoted into a grid (duplicates summed or
+        // averaged, like a pivot table); numeric X/Y that don't line up on a grid become a
+        // point cloud. nil if there's nothing plottable.
+        func makeSheetListAnimator(range: (firstColumn: Int, firstRow: Int, lastColumn: Int, lastRow: Int), average: Bool) -> GraphAnimator? {
+            let maxSide = 200
+            let maxPoints = 10_000
+            var raw = readSheetBlock(range)
+            guard raw.first?.count == 3 else { return nil }
+
+            var names = GraphAxisNames()
+            if let header = raw.first, sheetNumber(header[2]) == nil, !header[2].isEmpty {
+                names = GraphAxisNames(x: String(header[0].prefix(12)), y: String(header[1].prefix(12)), z: String(header[2].prefix(12)))
+                raw.removeFirst()
+            }
+
+            let records = raw.compactMap { row -> (x: String, y: String, z: Double)? in
+                guard !row[0].isEmpty, !row[1].isEmpty, let z = sheetNumber(row[2]) else { return nil }
+                return (row[0], row[1], z)
+            }
+            guard records.count >= 3, records.count <= maxPoints else { return nil }
+
+            let xNumbers = records.compactMap { sheetNumber($0.x) }
+            let yNumbers = records.compactMap { sheetNumber($0.y) }
+            let xNumeric = xNumbers.count == records.count
+            let yNumeric = yNumbers.count == records.count
+
+            // Distinct axis values: numbers sorted ascending, text in first-seen order (so
+            // Jan, Feb, Mar stay in sheet order). Keyed by value so "1" and "1.0" merge.
+            func axisKeys(_ texts: [String], numeric: Bool) -> (keys: [String], index: [String: Int]) {
+                var keys: [String] = []
+                var index: [String: Int] = [:]
+                let normalized = numeric ? texts.map { String(sheetNumber($0)!) } : texts
+                let ordered = numeric ? Array(Set(normalized)).sorted { Double($0)! < Double($1)! } : normalized
+                for key in ordered where index[key] == nil {
+                    index[key] = keys.count
+                    keys.append(key)
+                }
+                return (keys, index)
+            }
+            let xAxis = axisKeys(records.map { $0.x }, numeric: xNumeric)
+            let yAxis = axisKeys(records.map { $0.y }, numeric: yNumeric)
+            func xKey(_ text: String) -> String { return xNumeric ? String(sheetNumber(text)!) : text }
+            func yKey(_ text: String) -> String { return yNumeric ? String(sheetNumber(text)!) : text }
+
+            let columns = xAxis.keys.count
+            let rows = yAxis.keys.count
+            var sums = [Double](repeating: 0, count: columns * rows)
+            var counts = [Int](repeating: 0, count: columns * rows)
+            for record in records {
+                let i = yAxis.index[yKey(record.y)]! * columns + xAxis.index[xKey(record.x)]!
+                sums[i] += record.z
+                counts[i] += 1
+            }
+            let filled = counts.filter { $0 > 0 }.count
+
+            // Numeric X and Y that mostly don't share values (each deal has its own price
+            // and volume) can't be pivoted into a sensible grid.
+            let scatterLike = xNumeric && yNumeric && (columns > maxSide || rows > maxSide || Double(filled) < 0.5 * Double(columns * rows))
+            if scatterLike {
+                return GraphAnimator(scatter: SheetScatterData(range: rangeText(range),
+                                                               xs: xNumbers, ys: yNumbers, zs: records.map { $0.z },
+                                                               axisNames: names))
+            }
+
+            guard columns >= 2, rows >= 2, columns <= maxSide, rows <= maxSide else { return nil }
+            let values: [Double?] = (0..<columns * rows).map { i in
+                counts[i] == 0 ? nil : (average ? sums[i] / Double(counts[i]) : sums[i])
+            }
+            let present = values.compactMap { $0 }
+            guard let minValue = present.min(), let maxValue = present.max() else { return nil }
+
+            var grid = SheetDataGrid(range: rangeText(range), sheetOrigin: nil,
+                                     columns: columns, rows: rows, values: values,
+                                     columnLabels: xAxis.keys.map { xNumeric ? GraphAnimator.compactNumber(Double($0)!) : $0 },
+                                     rowLabels: yAxis.keys.map { yNumeric ? GraphAnimator.compactNumber(Double($0)!) : $0 },
+                                     minValue: minValue, maxValue: maxValue)
+            if xNumeric { grid.columnPositions = xAxis.keys.map { Double($0)! } }
+            if yNumeric { grid.rowPositions = yAxis.keys.map { Double($0)! } }
+            grid.axisNames = names
+            return GraphAnimator(data: grid)
+        }
+
+        // A1 holds the formula; for animated ones it also records which t the grid shows.
+        func graphHeaderText(expression: String, animator: GraphAnimator) -> String {
+            guard animator.usesTime else { return expression }
+            return expression + String(format: "  [t = %.2f]", animator.time)
+        }
+
+        // Rewrites the surface cells (B2 onward) and A1 with the values at the current t.
+        // Only runs when playback stops / the slider is released, not per frame. Cells are
+        // updated in place, so anything else the user has typed into the sheet survives.
+        func refreshGridFromGraph() {
+            guard let animator = graphAnimator, animator.usesTime else { return }
+            let expression = graphExpression ?? ""
+
+            var indexByLocation: [String: Int] = [:]
+            for (i, loc) in location.enumerated() {
+                indexByLocation[loc] = i
+            }
+
+            func setCell(_ loc: String, _ text: String) {
+                if let i = indexByLocation[loc] {
+                    content[i] = text
+                } else {
+                    // The user cleared this cell since the graph was drawn.
+                    content.append(text)
+                    location.append(loc)
+                    textsize.append(String(selectingSize))
+                    bgcolor.append(selectingBgColor)
+                    tcolor.append(selectingColor)
+                    indexByLocation[loc] = location.count - 1
+                }
+            }
+
+            for (key, value) in animator.surfaceValues() {
+                let components = key.split(separator: ",")
+                guard components.count == 2, let x = Int(components[0]), let y = Int(components[1]) else { continue }
+                setCell("\(x + 2),\(y + 2)", String(value))
+            }
+            setCell("1,1", graphHeaderText(expression: expression, animator: animator))
+
+            saveAsLocalJson(filename: "csv_sheet1")
+            // formulas elsewhere in the sheet may reference the surface cells
+            calculatormode_update_main()
+            myCollectionView.reloadData()
+        }
+
+        // Dragging the slider takes over from playback.
+        @objc func graphTimeSliderChanged(_ slider: UISlider) {
+            guard let animator = graphAnimator else { return }
+            if animator.isPlaying {
+                animator.pause()
+                graphPlayButton?.setTitle("▶︎", for: .normal)
+            }
+            animator.setTime(Double(slider.value))
+        }
+
+        // Keeps the graph overlay's drag-to-move pan from stealing the slider/button touches.
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if gestureRecognizer.view === hostingController?.view, touch.view is UIControl {
+                return false
+            }
+            return true
+        }
+
         @objc func closeGraph() {
             guard let hc = hostingController else { return }
+            graphAnimator?.pause()
+            graphAnimator = nil
 
             UIView.animate(withDuration: 0.3, animations: {
                 hc.view.alpha = 0
@@ -2591,6 +3692,8 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
         // about to leave this screen entirely rather than just closing the graph
         // overlay, where waiting on an animation's completion isn't necessary.
         func tearDownHostingControllerIfPresent() {
+            graphAnimator?.pause()
+            graphAnimator = nil
             guard let hc = hostingController else { return }
             hc.willMove(toParent: nil)
             hc.view.removeFromSuperview()
@@ -3964,15 +5067,173 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
         //customview3.backbutton.addTarget(self, action: #selector(back2(_:)), for: UIControl.Event.touchUpInside)
         
         customview2.csvexportbutton.addTarget(self, action: #selector(exportCSVFromSearchPopup), for: UIControl.Event.touchUpInside)
-        
-       
-        
+
+        // Added in code rather than in Customviewboard3.xib: the panel grows by one row
+        // and Exit Playground (pinned to the bottom) moves down to make room.
+        customview2.frame.size.height += 44
+        let openFileButton = UIButton(type: .system)
+        openFileButton.setTitle("Open File", for: .normal)
+        openFileButton.translatesAutoresizingMaskIntoConstraints = false
+        openFileButton.addTarget(self, action: #selector(confirmOpenFileForPlayground), for: .touchUpInside)
+        customview2.addSubview(openFileButton)
+        NSLayoutConstraint.activate([
+            openFileButton.topAnchor.constraint(equalTo: customview2.csvexportbutton.bottomAnchor, constant: 11),
+            openFileButton.centerXAnchor.constraint(equalTo: customview2.csvexportbutton.centerXAnchor),
+            openFileButton.heightAnchor.constraint(equalToConstant: 34)
+        ])
         
         self.view.addSubview(customview2)
         
     }
     
     
+    // MARK: - Open File (read-only import)
+
+    // Copies an xlsx/csv file's values into this scratch sheet (csv_sheet1, the same
+    // sidecar Playground already saves to). The picked file is only read, and nothing
+    // here goes near Spreadsheet / Form Fill's working files or the Backups screen's
+    // restore path (which overwrites those).
+    @objc func confirmOpenFileForPlayground() {
+        if customview2 != nil {
+            customview2.removeFromSuperview()
+        }
+
+        var title = "Open File"
+        var message = "Load an .xlsx or .csv file's values into Playground? This replaces the current Playground sheet. The file itself isn't changed."
+        var choose = "Choose File"
+        var cancel = "Cancel"
+        let locationstr = (NSLocale.preferredLanguages[0] as String?)!
+        if locationstr.contains("fr") {
+            title = "Ouvrir un fichier"
+            message = "Charger les valeurs d'un fichier .xlsx ou .csv dans Playground ? Cela remplace la feuille Playground actuelle. Le fichier lui-même n'est pas modifié."
+            choose = "Choisir un fichier"
+            cancel = "Annuler"
+        } else if locationstr.contains("de") {
+            title = "Datei öffnen"
+            message = "Die Werte einer .xlsx- oder .csv-Datei in Playground laden? Das ersetzt das aktuelle Playground-Blatt. Die Datei selbst wird nicht verändert."
+            choose = "Datei wählen"
+            cancel = "Abbrechen"
+        } else if locationstr.contains("da") {
+            title = "Åbn fil"
+            message = "Indlæse værdierne fra en .xlsx- eller .csv-fil i Playground? Det erstatter det nuværende Playground-ark. Selve filen ændres ikke."
+            choose = "Vælg fil"
+            cancel = "Annuller"
+        } else if locationstr.contains("es") {
+            title = "Abrir archivo"
+            message = "¿Cargar los valores de un archivo .xlsx o .csv en Playground? Esto reemplaza la hoja actual de Playground. El archivo en sí no se modifica."
+            choose = "Elegir archivo"
+            cancel = "Cancelar"
+        }
+
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: choose, style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            let picker = UIDocumentPickerViewController(
+                documentTypes: ["org.openxmlformats.spreadsheetml.sheet", "public.comma-separated-values-text"],
+                in: .import)
+            picker.delegate = self
+            self.present(picker, animated: true, completion: nil)
+        })
+        alert.addAction(UIAlertAction(title: cancel, style: .cancel, handler: nil))
+        present(alert, animated: true, completion: nil)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else { return }
+        switch url.pathExtension.lowercased() {
+        case "csv":
+            withPlaygroundLoading { [weak self] in
+                let parsed = ExcelHelper().parseCSVFile(at: url)
+                self?.replacePlaygroundSheet(content: parsed.content, location: parsed.location,
+                                             rowSize: parsed.rowSize, columnSize: parsed.columnSize)
+            }
+        case "xlsx":
+            let sheets = ExcelHelper().xlsxSheetList(path: url.path)
+            if sheets.count > 1 {
+                askWhichSheet(sheets) { [weak self] sheet in
+                    self?.importXlsxSheet(url: url, sheetPath: sheet.path)
+                }
+            } else if let sheet = sheets.first {
+                importXlsxSheet(url: url, sheetPath: sheet.path)
+            } else {
+                showOpenFileFailed()
+            }
+        default:
+            showOpenFileFailed()
+        }
+    }
+
+    func askWhichSheet(_ sheets: [(name: String, path: String)], completion: @escaping ((name: String, path: String)) -> Void) {
+        let alert = UIAlertController(title: "Sheet", message: nil, preferredStyle: .alert)
+        for sheet in sheets.prefix(20) {
+            alert.addAction(UIAlertAction(title: sheet.name, style: .default) { _ in
+                completion(sheet)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel, handler: nil))
+        present(alert, animated: true, completion: nil)
+    }
+
+    func importXlsxSheet(url: URL, sheetPath: String) {
+        withPlaygroundLoading { [weak self] in
+            guard let self = self else { return }
+            guard let parsed = ExcelHelper().readXlsxValues(path: url.path, sheetPath: sheetPath) else {
+                self.showOpenFileFailed()
+                return
+            }
+            let appd = UIApplication.shared.delegate as! AppDelegate
+            self.replacePlaygroundSheet(content: parsed.content, location: parsed.location,
+                                        rowSize: max(appd.DEFAULT_ROW_NUMBER, parsed.maxRow + 10),
+                                        columnSize: max(appd.DEFAULT_COLUMN_NUMBER, parsed.maxColumn + 1))
+        }
+    }
+
+    func replacePlaygroundSheet(content newContent: [String], location newLocation: [String], rowSize: Int, columnSize: Int) {
+        // an open graph would still be showing (and selecting into) the old data
+        tearDownHostingControllerIfPresent()
+
+        isExcel = false
+        content = newContent
+        location = newLocation
+        textsize = newContent.map { _ in String(selectingSize) }
+        bgcolor = newContent.map { _ in selectingBgColor }
+        tcolor = newContent.map { _ in selectingColor }
+        locationInExcel = []
+        ROWSIZE = rowSize
+        COLUMNSIZE = columnSize
+
+        saveAsLocalJson(filename: "csv_sheet1")
+        csvSheetLoad {
+            self.myCollectionView.collectionViewLayout.invalidateLayout()
+            self.myCollectionView.reloadData()
+        }
+    }
+
+    func showOpenFileFailed() {
+        let alert = UIAlertController(title: "Open File", message: "This file couldn't be read.", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default, handler: nil))
+        present(alert, animated: true, completion: nil)
+    }
+
+    // Same overlay + spinner as HomeController. The work still runs on the main thread
+    // (parseCSVFile reads AppDelegate); the async hop just lets the spinner paint first.
+    func withPlaygroundLoading(_ work: @escaping () -> Void) {
+        let overlay = UIView(frame: view.bounds)
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlay.backgroundColor = UIColor.black.withAlphaComponent(0.4)
+        let spinner = UIActivityIndicatorView(activityIndicatorStyle: .whiteLarge)
+        spinner.center = CGPoint(x: overlay.bounds.midX, y: overlay.bounds.midY)
+        spinner.autoresizingMask = [.flexibleTopMargin, .flexibleBottomMargin, .flexibleLeftMargin, .flexibleRightMargin]
+        overlay.addSubview(spinner)
+        view.addSubview(overlay)
+        spinner.startAnimating()
+
+        DispatchQueue.main.async {
+            work()
+            overlay.removeFromSuperview()
+        }
+    }
+
     @objc func quitPlaygroundAction(){
 //        let storyboard = UIStoryboard(name: "Main", bundle: nil)
 

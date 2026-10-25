@@ -1402,6 +1402,10 @@ struct FastCell {
     let styleIndex: Int?
     var value: String?
     var formulaValue: String?
+    // Text of an inline string (t="inlineStr", <is><t>...</t></is>) -- what openpyxl /
+    // pandas write instead of shared strings. Only Playground's readXlsxValues reads it;
+    // readExcel2 never looks at it.
+    var inlineText: String? = nil
 }
 
 struct FastMergeCell {
@@ -1433,6 +1437,9 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
     private var currentCell: FastCell?
     private var currentElement = ""
     private var textBuffer = ""
+    private var inInlineString = false
+    private var inPhoneticRun = false
+    private var inlineBuffer = ""
 
     // Liveness signal for large sheets -- didEndElement's "c" case prints a
     // progress line every progressInterval cells so a slow-but-progressing
@@ -1501,6 +1508,14 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
             currentCell = FastCell(reference: ref, type: attributeDict["t"], styleIndex: styleIndex, value: nil, formulaValue: nil)
         case "v", "f":
             textBuffer = ""
+        case "is":
+            inInlineString = true
+            inlineBuffer = ""
+        case "rPh":
+            // phonetic (furigana) runs carry their own <t>, which isn't cell text
+            inPhoneticRun = true
+        case "t":
+            textBuffer = ""
         case "mergeCell":
             if let ref = attributeDict["ref"] {
                 mergeCellRefs.append(ref)
@@ -1513,7 +1528,7 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        guard currentElement == "v" || currentElement == "f" else { return }
+        guard currentElement == "v" || currentElement == "f" || (currentElement == "t" && inInlineString) else { return }
         textBuffer += string
     }
 
@@ -1522,7 +1537,7 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
     // "<" or "&"), so without this a CDATA-wrapped value would silently parse as
     // empty instead of erroring.
     func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
-        guard currentElement == "v" || currentElement == "f" else { return }
+        guard currentElement == "v" || currentElement == "f" || (currentElement == "t" && inInlineString) else { return }
         textBuffer += String(data: CDATABlock, encoding: .utf8) ?? ""
     }
 
@@ -1535,6 +1550,15 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
             // have no text -- keep formulaValue nil so callers fall back to the
             // cell's computed <v> value, matching CoreXLSX's prior behavior.
             currentCell?.formulaValue = textBuffer.isEmpty ? nil : textBuffer
+        case "t":
+            if inInlineString && !inPhoneticRun {
+                inlineBuffer += textBuffer
+            }
+        case "rPh":
+            inPhoneticRun = false
+        case "is":
+            currentCell?.inlineText = inlineBuffer
+            inInlineString = false
         case "c":
             if let cell = currentCell {
                 cells.append(cell)
@@ -1554,3 +1578,59 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
 
 
 
+
+// Values-only xlsx read for Playground's "Open File": each cell's text as displayed
+// (formula cells use the result Excel cached in the file, since Playground's evaluator
+// doesn't support most Excel functions), no styles / merges / sizes. Unlike readExcel2
+// it touches no AppDelegate state and writes no sheetN.xml cache files, so importing
+// can't disturb the workbook Spreadsheet / Form Fill mode has loaded.
+extension ExcelHelper {
+    // Sheets in workbook (tab) order.
+    func xlsxSheetList(path: String) -> [(name: String, path: String)] {
+        guard let file = XLSXFile(filepath: path),
+              let workbook = (try? file.parseWorkbooks())?.first,
+              let sheets = try? file.parseWorksheetPathsAndNames(workbook: workbook) else { return [] }
+        return sheets.map { (name: $0.name ?? "Sheet", path: $0.path) }
+    }
+
+    // `location` uses the grid's "col,row" format (A1 = "1,1"). Pure; safe off the main thread.
+    func readXlsxValues(path: String, sheetPath: String) -> (content: [String], location: [String], maxRow: Int, maxColumn: Int)? {
+        guard let file = XLSXFile(filepath: path),
+              let archive = Archive(url: URL(fileURLWithPath: path), accessMode: .read) else { return nil }
+        // same leading-"/" normalisation as readExcel2 (openpyxl writes "/xl/worksheets/...")
+        let archivePath = sheetPath.hasPrefix("/") ? String(sheetPath.dropFirst()) : sheetPath
+        guard let entry = archive[archivePath] else { return nil }
+        var xml = Data()
+        _ = try? archive.extract(entry, skipCRC32: true) { xml += $0 }
+        guard let sheet = FastWorksheetParser().parse(data: xml) else { return nil }
+        let sharedStrings = (try? file.parseSharedStrings()) ?? nil
+
+        var content: [String] = []
+        var location: [String] = []
+        var maxRow = 0
+        var maxColumn = 0
+        for cell in sheet.cells {
+            // inline strings keep their text in <is><t>, not <v>
+            guard let raw = cell.type == "inlineStr" ? cell.inlineText : cell.value else { continue }
+            let text: String
+            switch cell.type {
+            case "s"?:
+                guard let i = Int(raw), let items = sharedStrings?.items, i >= 0, i < items.count else { continue }
+                text = items[i].text ?? items[i].richText.compactMap { $0.text }.joined()
+            case "b"?:
+                text = raw == "1" ? "TRUE" : "FALSE"
+            case "e"?:
+                continue
+            default:
+                text = raw
+            }
+            guard !text.isEmpty, let column = columnToInt(cell.reference.column.value) else { continue }
+            let row = Int(cell.reference.row)
+            content.append(text)
+            location.append("\(column),\(row)")
+            maxRow = max(maxRow, row)
+            maxColumn = max(maxColumn, column)
+        }
+        return (content, location, maxRow, maxColumn)
+    }
+}

@@ -659,6 +659,16 @@ class MathParser {
         return try parseExpression()
     }
 
+    // parse() stops at the first token it can't continue with and silently drops
+    // the rest ("2x" parses as just 2). This variant rejects any leftover input.
+    func parseAll() throws -> ASTNode {
+        let node = try parseExpression()
+        if pos < input.endIndex {
+            throw ParseError.unexpectedCharacter(String(peek()))
+        }
+        return node
+    }
+
     private func parseExpression() throws -> ASTNode {
         var left = try parseTerm()
         while peek() == "+" || peek() == "-" {
@@ -888,24 +898,44 @@ final class ASTCalculationService: Sendable {
         return try evaluate(ast)
     }
 
-    func evaluate(_ node: ASTNode) throws -> Double {
+    func parseExpressionStrict(_ expression: String) throws -> ASTNode {
+        let parser = MathParser(input: expression)
+        return try parser.parseAll()
+    }
+
+    // Lowercased names of every Variable node in the tree (pi/e included).
+    func variableNames(in node: ASTNode) -> Set<String> {
         if let bin = node as? BinaryOp {
-            return try evaluateBinaryOp(bin)
+            return variableNames(in: bin.left).union(variableNames(in: bin.right))
         } else if let un = node as? UnaryOp {
-            return try evaluateUnaryOp(un)
+            return variableNames(in: un.operand)
         } else if let function = node as? FunctionCall {
-            return try evaluateFunctionCall(function)
+            return function.args.reduce(into: Set<String>()) { $0.formUnion(variableNames(in: $1)) }
         } else if let variable = node as? Variable {
-            return try evaluateVariable(variable)
+            return [variable.name.lowercased()]
+        }
+        return []
+    }
+
+    // `variables` keys must be lowercased; lookup is case-insensitive like pi/e.
+    func evaluate(_ node: ASTNode, variables: [String: Double] = [:]) throws -> Double {
+        if let bin = node as? BinaryOp {
+            return try evaluateBinaryOp(bin, variables)
+        } else if let un = node as? UnaryOp {
+            return try evaluateUnaryOp(un, variables)
+        } else if let function = node as? FunctionCall {
+            return try evaluateFunctionCall(function, variables)
+        } else if let variable = node as? Variable {
+            return try evaluateVariable(variable, variables)
         } else if let number = node as? NumberLiteral {
             return number.value
         }
         throw EvaluationError.undefinedOperation("Unsupported AST node: \(node.type)")
     }
 
-    private func evaluateBinaryOp(_ bin: BinaryOp) throws -> Double {
-        let leftValue = try evaluate(bin.left)
-        let rightValue = try evaluate(bin.right)
+    private func evaluateBinaryOp(_ bin: BinaryOp, _ variables: [String: Double]) throws -> Double {
+        let leftValue = try evaluate(bin.left, variables: variables)
+        let rightValue = try evaluate(bin.right, variables: variables)
 
         switch bin.operation {
         case "+":
@@ -935,8 +965,8 @@ final class ASTCalculationService: Sendable {
         }
     }
 
-    private func evaluateUnaryOp(_ un: UnaryOp) throws -> Double {
-        let value = try evaluate(un.operand)
+    private func evaluateUnaryOp(_ un: UnaryOp, _ variables: [String: Double]) throws -> Double {
+        let value = try evaluate(un.operand, variables: variables)
         switch un.operation {
         case "-":
             return -value
@@ -947,8 +977,8 @@ final class ASTCalculationService: Sendable {
         }
     }
 
-    private func evaluateFunctionCall(_ function: FunctionCall) throws -> Double {
-        let args = try function.args.map { try evaluate($0) }
+    private func evaluateFunctionCall(_ function: FunctionCall, _ variables: [String: Double]) throws -> Double {
+        let args = try function.args.map { try evaluate($0, variables: variables) }
         switch function.name.lowercased() {
         case "abs":
             guard args.count == 1 else {
@@ -1053,8 +1083,12 @@ final class ASTCalculationService: Sendable {
         }
     }
 
-    private func evaluateVariable(_ variable: Variable) throws -> Double {
-        switch variable.name.lowercased() {
+    private func evaluateVariable(_ variable: Variable, _ variables: [String: Double]) throws -> Double {
+        let name = variable.name.lowercased()
+        if let value = variables[name] {
+            return value
+        }
+        switch name {
         case "pi":
             return Double.pi
         case "e":
