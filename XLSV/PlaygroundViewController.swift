@@ -153,6 +153,31 @@ final class GraphAnimator: NSObject {
 
     var isScatter: Bool { scatter != nil }
 
+    // Point clouds have no grid to colour.
+    var supportsHeatmap: Bool { scatter == nil }
+
+    var axisNames: GraphAxisNames { data?.axisNames ?? scatter?.axisNames ?? GraphAxisNames() }
+
+    // Unscaled value at a grid point -- the cell's number, or the formula's result
+    // without the ±5 clamp the 3D view applies.
+    func rawValue(column: Int, row: Int) -> Double? {
+        if let data = data {
+            return data.values[row * columns + column]
+        }
+        guard let ast = ast,
+              let result = try? service.evaluate(ast, variables: ["x": Double(xCoordinate(column)), "y": Double(yCoordinate(row)), "t": time]),
+              result.isFinite else { return nil }
+        return result
+    }
+
+    func columnLabel(_ column: Int) -> String {
+        return data?.columnLabels[column] ?? GraphAnimator.compactNumber(Double(xCoordinate(column)))
+    }
+
+    func rowLabel(_ row: Int) -> String {
+        return data?.rowLabels[row] ?? GraphAnimator.compactNumber(Double(yCoordinate(row)))
+    }
+
     deinit {
         displayLink?.invalidate()
     }
@@ -432,6 +457,285 @@ private final class DisplayLinkProxy: NSObject {
     }
 }
 
+// Flat alternative to the 3D surface: the same grid drawn as coloured cells, row 0 at
+// the top like the sheet. Easier to read exactly than 3D (no peaks hiding what's behind
+// them); tap a cell to read its value.
+// Colour: one-hue blue ramp (light = low) for magnitude; when the data crosses zero,
+// a diverging red (negative) / grey (0) / blue (positive) scale centred on 0.
+final class HeatmapView: UIView {
+    private let animator: GraphAnimator
+    private var values: [Double?] = []
+    private var minValue = 0.0
+    private var maxValue = 0.0
+    private var selectedCell: (column: Int, row: Int)?
+    private let readout = UILabel()
+
+    // Space left for the overlay's own buttons / caption / time controls.
+    var contentInsets = UIEdgeInsets(top: 46, left: 8, bottom: 36, right: 8) {
+        didSet { setNeedsLayout(); setNeedsDisplay() }
+    }
+
+    private static let labelFont = UIFont.systemFont(ofSize: 9)
+    private static let legendHeight: CGFloat = 22
+    private static let columnLabelHeight: CGFloat = 12
+
+    init(animator: GraphAnimator) {
+        self.animator = animator
+        super.init(frame: .zero)
+        backgroundColor = HeatmapView.dynamic(light: 0xfcfcfb, dark: 0x1a1a19)
+        contentMode = .redraw
+
+        readout.font = .systemFont(ofSize: 11, weight: .medium)
+        readout.textColor = .label
+        readout.backgroundColor = HeatmapView.dynamic(light: 0xffffff, dark: 0x2c2c2a)
+        readout.layer.cornerRadius = 4
+        readout.layer.borderWidth = 0.5
+        readout.layer.borderColor = UIColor.separator.cgColor
+        readout.clipsToBounds = true
+        readout.textAlignment = .center
+        readout.isHidden = true
+        addSubview(readout)
+
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap(_:))))
+        reload()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    // Re-reads every value (call when t changes).
+    func reload() {
+        values = []
+        values.reserveCapacity(animator.columns * animator.rows)
+        for row in 0..<animator.rows {
+            for column in 0..<animator.columns {
+                values.append(animator.rawValue(column: column, row: row))
+            }
+        }
+        let present = values.compactMap { $0 }
+        minValue = present.min() ?? 0
+        maxValue = present.max() ?? 0
+        updateReadout()
+        setNeedsDisplay()
+    }
+
+    private var isDiverging: Bool { minValue < 0 && maxValue > 0 }
+
+    private var rowLabelWidth: CGFloat {
+        let widest = (0..<animator.rows).map {
+            (animator.rowLabel($0) as NSString).size(withAttributes: [.font: HeatmapView.labelFont]).width
+        }.max() ?? 0
+        return min(ceil(widest) + 4, 56)
+    }
+
+    private var gridRect: CGRect {
+        let insets = contentInsets
+        let left = insets.left + rowLabelWidth
+        let top = insets.top
+        let bottom = bounds.height - insets.bottom - HeatmapView.legendHeight - HeatmapView.columnLabelHeight
+        return CGRect(x: left, y: top, width: max(0, bounds.width - insets.right - left), height: max(0, bottom - top))
+    }
+
+    private func cellRect(column: Int, row: Int, in grid: CGRect) -> CGRect {
+        let w = grid.width / CGFloat(animator.columns)
+        let h = grid.height / CGFloat(animator.rows)
+        // 1pt surface gap between cells once they're big enough to afford it
+        let gap: CGFloat = min(w, h) >= 8 ? 1 : 0
+        return CGRect(x: grid.minX + CGFloat(column) * w, y: grid.minY + CGFloat(row) * h, width: w, height: h)
+            .insetBy(dx: gap / 2, dy: gap / 2)
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext(), animator.columns > 0, animator.rows > 0 else { return }
+        let grid = gridRect
+        guard grid.width > 0, grid.height > 0 else { return }
+        let dark = traitCollection.userInterfaceStyle == .dark
+
+        // Fractional cell edges otherwise antialias into faint seams on dense grids.
+        context.saveGState()
+        context.setShouldAntialias(false)
+        for row in 0..<animator.rows {
+            for column in 0..<animator.columns {
+                guard let value = values[row * animator.columns + column] else { continue }
+                context.setFillColor(color(for: value, dark: dark).cgColor)
+                context.fill(cellRect(column: column, row: row, in: grid))
+            }
+        }
+        context.restoreGState()
+
+        if let selected = selectedCell {
+            context.setStrokeColor(UIColor.label.cgColor)
+            context.setLineWidth(2)
+            context.stroke(cellRect(column: selected.column, row: selected.row, in: grid).insetBy(dx: -1, dy: -1))
+        }
+
+        drawAxisLabels(grid: grid)
+        drawLegend(grid: grid, dark: dark)
+    }
+
+    // Sparse labels: as many as fit without overlapping.
+    private func drawAxisLabels(grid: CGRect) {
+        let attributes: [NSAttributedString.Key: Any] = [.font: HeatmapView.labelFont, .foregroundColor: UIColor.secondaryLabel]
+
+        let rowHeight = grid.height / CGFloat(animator.rows)
+        let rowStep = max(1, Int((12 / rowHeight).rounded(.up)))
+        for row in stride(from: 0, to: animator.rows, by: rowStep) {
+            let text = animator.rowLabel(row) as NSString
+            let size = text.size(withAttributes: attributes)
+            let y = grid.minY + (CGFloat(row) + 0.5) * rowHeight - size.height / 2
+            text.draw(in: CGRect(x: grid.minX - rowLabelWidth, y: y, width: rowLabelWidth - 3, height: size.height), withAttributes: rightAligned(attributes))
+        }
+
+        let columnWidth = grid.width / CGFloat(animator.columns)
+        let widest = (0..<animator.columns).map { (animator.columnLabel($0) as NSString).size(withAttributes: attributes).width }.max() ?? 0
+        let columnStep = max(1, Int(((widest + 6) / columnWidth).rounded(.up)))
+        for column in stride(from: 0, to: animator.columns, by: columnStep) {
+            let text = animator.columnLabel(column) as NSString
+            let size = text.size(withAttributes: attributes)
+            let x = grid.minX + (CGFloat(column) + 0.5) * columnWidth - size.width / 2
+            text.draw(at: CGPoint(x: x, y: grid.maxY + 1), withAttributes: attributes)
+        }
+    }
+
+    private func drawLegend(grid: CGRect, dark: Bool) {
+        let barWidth = min(140, grid.width)
+        let bar = CGRect(x: grid.midX - barWidth / 2, y: grid.maxY + HeatmapView.columnLabelHeight + 2, width: barWidth, height: 6)
+        let steps = 40
+        for i in 0..<steps {
+            let fraction = Double(i) / Double(steps - 1)
+            color(for: minValue + fraction * (maxValue - minValue), dark: dark).setFill()
+            UIRectFill(CGRect(x: bar.minX + bar.width * CGFloat(i) / CGFloat(steps), y: bar.minY,
+                              width: bar.width / CGFloat(steps) + 0.5, height: bar.height))
+        }
+
+        let attributes: [NSAttributedString.Key: Any] = [.font: HeatmapView.labelFont, .foregroundColor: UIColor.secondaryLabel]
+        let low = GraphAnimator.compactNumber(minValue) as NSString
+        let high = GraphAnimator.compactNumber(maxValue) as NSString
+        let labelY = bar.maxY + 1
+        low.draw(at: CGPoint(x: bar.minX, y: labelY), withAttributes: attributes)
+        let highSize = high.size(withAttributes: attributes)
+        high.draw(at: CGPoint(x: bar.maxX - highSize.width, y: labelY), withAttributes: attributes)
+        if isDiverging {
+            let zero = "0" as NSString
+            let zeroX = bar.minX + bar.width * CGFloat(-minValue / (maxValue - minValue))
+            zero.draw(at: CGPoint(x: zeroX - zero.size(withAttributes: attributes).width / 2, y: labelY), withAttributes: attributes)
+        }
+    }
+
+    private func rightAligned(_ attributes: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .right
+        var result = attributes
+        result[.paragraphStyle] = style
+        return result
+    }
+
+    // MARK: colour
+
+    // Sequential blue 100 -> 700 (light mode: low recedes toward the light surface;
+    // dark mode flips the anchor so low recedes toward the dark surface).
+    private static let sequentialStops: [UInt32] = [0xcde2fb, 0x86b6ef, 0x3987e5, 0x1c5cab, 0x0d366b]
+    // Diverging arms from the neutral midpoint outwards.
+    private static let blueArmLight: [UInt32] = [0xf0efec, 0x9ec5f4, 0x3987e5, 0x184f95]
+    private static let redArmLight: [UInt32] = [0xf0efec, 0xf2b0aa, 0xe34948, 0x9e2a2a]
+    private static let blueArmDark: [UInt32] = [0x383835, 0x1c5cab, 0x3987e5, 0x9ec5f4]
+    private static let redArmDark: [UInt32] = [0x383835, 0x8f2a2a, 0xe34948, 0xf2b0aa]
+
+    private func color(for value: Double, dark: Bool) -> UIColor {
+        if isDiverging {
+            let extent = max(abs(minValue), abs(maxValue))
+            let fraction = min(1, abs(value) / extent)
+            let arm = value >= 0 ? (dark ? HeatmapView.blueArmDark : HeatmapView.blueArmLight)
+                                 : (dark ? HeatmapView.redArmDark : HeatmapView.redArmLight)
+            return HeatmapView.interpolate(arm, fraction)
+        }
+        let span = maxValue - minValue
+        let fraction = span > 0 ? (value - minValue) / span : 0.5
+        let stops = dark ? Array(HeatmapView.sequentialStops.reversed()) : HeatmapView.sequentialStops
+        return HeatmapView.interpolate(stops, fraction)
+    }
+
+    private static func interpolate(_ stops: [UInt32], _ fraction: Double) -> UIColor {
+        let position = max(0, min(1, fraction)) * Double(stops.count - 1)
+        let i = min(Int(position), stops.count - 2)
+        let f = CGFloat(position - Double(i))
+        func channel(_ hex: UInt32, _ shift: UInt32) -> CGFloat { return CGFloat((hex >> shift) & 0xff) / 255 }
+        let a = stops[i], b = stops[i + 1]
+        return UIColor(red: channel(a, 16) + (channel(b, 16) - channel(a, 16)) * f,
+                       green: channel(a, 8) + (channel(b, 8) - channel(a, 8)) * f,
+                       blue: channel(a, 0) + (channel(b, 0) - channel(a, 0)) * f,
+                       alpha: 1)
+    }
+
+    private static func dynamic(light: UInt32, dark: UInt32) -> UIColor {
+        return UIColor { traits in
+            let hex = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+                           blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+        }
+    }
+
+    // MARK: tap to read
+
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        let point = gesture.location(in: self)
+        let grid = gridRect
+        if grid.contains(point) {
+            let column = min(animator.columns - 1, Int((point.x - grid.minX) / (grid.width / CGFloat(animator.columns))))
+            let row = min(animator.rows - 1, Int((point.y - grid.minY) / (grid.height / CGFloat(animator.rows))))
+            select(column: column, row: row)
+        } else {
+            select(column: nil, row: nil)
+        }
+    }
+
+    // nil clears the selection.
+    func select(column: Int?, row: Int?) {
+        if let column = column, let row = row {
+            selectedCell = (column, row)
+        } else {
+            selectedCell = nil
+        }
+        updateReadout()
+        setNeedsDisplay()
+    }
+
+    private func updateReadout() {
+        guard let cell = selectedCell, cell.column < animator.columns, cell.row < animator.rows else {
+            readout.isHidden = true
+            return
+        }
+        let names = animator.axisNames
+        let value = values[cell.row * animator.columns + cell.column]
+        let valueText = value.map { GraphAnimator.compactNumber($0) } ?? "—"
+        readout.text = "  \(names.y) \(animator.rowLabel(cell.row)) · \(names.x) \(animator.columnLabel(cell.column)) · \(names.z) \(valueText)  "
+        readout.isHidden = false
+        setNeedsLayout()
+    }
+
+    // Tooltip-style: just above the tapped cell, or below it when there's no room.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let cell = selectedCell else { return }
+        let size = readout.sizeThatFits(CGSize(width: bounds.width - 8, height: 20))
+        let width = min(size.width, bounds.width - 8)
+        let target = cellRect(column: cell.column, row: cell.row, in: gridRect)
+        var y = target.minY - 24
+        if y < contentInsets.top - 8 {
+            y = target.maxY + 4
+        }
+        let x = min(max(4, target.midX - width / 2), bounds.width - 4 - width)
+        readout.frame = CGRect(x: x, y: y, width: width, height: 20)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        readout.layer.borderColor = UIColor.separator.cgColor
+        setNeedsDisplay()
+    }
+}
+
 struct SceneKitGraphView: UIViewRepresentable {
     var functionExpression: String
     var animator: GraphAnimator? = nil
@@ -594,6 +898,8 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
     weak var graphPlayButton: UIButton?
     weak var graphTimeSlider: UISlider?
     weak var graphTimeLabel: UILabel?
+    weak var graphHeatmapView: HeatmapView?
+    weak var graphModeButton: UIButton?
     var selectedStrings: Set<String> = []
 
     var idx:Int?
@@ -2880,6 +3186,23 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
                 hc.view.heightAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.5)
             ])
             hc.didMove(toParent: self)
+
+            // Heatmap sits over the 3D view (hidden until toggled); the buttons and
+            // caption added below stay on top of either.
+            if animator.supportsHeatmap {
+                let heatmap = HeatmapView(animator: animator)
+                heatmap.contentInsets.bottom = animator.usesTime ? 74 : 36
+                heatmap.isHidden = true
+                heatmap.translatesAutoresizingMaskIntoConstraints = false
+                hc.view.addSubview(heatmap)
+                NSLayoutConstraint.activate([
+                    heatmap.topAnchor.constraint(equalTo: hc.view.topAnchor),
+                    heatmap.bottomAnchor.constraint(equalTo: hc.view.bottomAnchor),
+                    heatmap.leadingAnchor.constraint(equalTo: hc.view.leadingAnchor),
+                    heatmap.trailingAnchor.constraint(equalTo: hc.view.trailingAnchor)
+                ])
+                graphHeatmapView = heatmap
+            }
             
             //
             let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
@@ -2916,6 +3239,26 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
                 dragButton.widthAnchor.constraint(equalToConstant: 30),
                 dragButton.heightAnchor.constraint(equalToConstant: 30)
             ])
+
+            if animator.supportsHeatmap {
+                // ▦ = switch to heatmap, 3D = switch back
+                let modeButton = UIButton(type: .system)
+                modeButton.setTitle("▦", for: .normal)
+                modeButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+                modeButton.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+                modeButton.setTitleColor(.white, for: .normal)
+                modeButton.layer.cornerRadius = 15
+                modeButton.translatesAutoresizingMaskIntoConstraints = false
+                modeButton.addTarget(self, action: #selector(toggleGraphMode), for: .touchUpInside)
+                hc.view.addSubview(modeButton)
+                NSLayoutConstraint.activate([
+                    modeButton.topAnchor.constraint(equalTo: hc.view.topAnchor, constant: 8),
+                    modeButton.trailingAnchor.constraint(equalTo: dragButton.leadingAnchor, constant: -8),
+                    modeButton.widthAnchor.constraint(equalToConstant: 30),
+                    modeButton.heightAnchor.constraint(equalToConstant: 30)
+                ])
+                graphModeButton = modeButton
+            }
         
         
             // 1. ラベルの作成
@@ -3018,7 +3361,19 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
             graphAnimator?.onTimeChanged = { [weak self] time in
                 self?.graphTimeSlider?.value = Float(time)
                 self?.updateGraphTimeLabel(time)
+                if let heatmap = self?.graphHeatmapView, !heatmap.isHidden {
+                    heatmap.reload()
+                }
             }
+        }
+
+        @objc func toggleGraphMode() {
+            guard let heatmap = graphHeatmapView else { return }
+            heatmap.isHidden.toggle()
+            if !heatmap.isHidden {
+                heatmap.reload()
+            }
+            graphModeButton?.setTitle(heatmap.isHidden ? "▦" : "3D", for: .normal)
         }
 
         func updateGraphTimeLabel(_ time: Double) {
@@ -4712,15 +5067,173 @@ class PlaygroundViewController: UIViewController, UICollectionViewDataSource, UI
         //customview3.backbutton.addTarget(self, action: #selector(back2(_:)), for: UIControl.Event.touchUpInside)
         
         customview2.csvexportbutton.addTarget(self, action: #selector(exportCSVFromSearchPopup), for: UIControl.Event.touchUpInside)
-        
-       
-        
+
+        // Added in code rather than in Customviewboard3.xib: the panel grows by one row
+        // and Exit Playground (pinned to the bottom) moves down to make room.
+        customview2.frame.size.height += 44
+        let openFileButton = UIButton(type: .system)
+        openFileButton.setTitle("Open File", for: .normal)
+        openFileButton.translatesAutoresizingMaskIntoConstraints = false
+        openFileButton.addTarget(self, action: #selector(confirmOpenFileForPlayground), for: .touchUpInside)
+        customview2.addSubview(openFileButton)
+        NSLayoutConstraint.activate([
+            openFileButton.topAnchor.constraint(equalTo: customview2.csvexportbutton.bottomAnchor, constant: 11),
+            openFileButton.centerXAnchor.constraint(equalTo: customview2.csvexportbutton.centerXAnchor),
+            openFileButton.heightAnchor.constraint(equalToConstant: 34)
+        ])
         
         self.view.addSubview(customview2)
         
     }
     
     
+    // MARK: - Open File (read-only import)
+
+    // Copies an xlsx/csv file's values into this scratch sheet (csv_sheet1, the same
+    // sidecar Playground already saves to). The picked file is only read, and nothing
+    // here goes near Spreadsheet / Form Fill's working files or the Backups screen's
+    // restore path (which overwrites those).
+    @objc func confirmOpenFileForPlayground() {
+        if customview2 != nil {
+            customview2.removeFromSuperview()
+        }
+
+        var title = "Open File"
+        var message = "Load an .xlsx or .csv file's values into Playground? This replaces the current Playground sheet. The file itself isn't changed."
+        var choose = "Choose File"
+        var cancel = "Cancel"
+        let locationstr = (NSLocale.preferredLanguages[0] as String?)!
+        if locationstr.contains("fr") {
+            title = "Ouvrir un fichier"
+            message = "Charger les valeurs d'un fichier .xlsx ou .csv dans Playground ? Cela remplace la feuille Playground actuelle. Le fichier lui-même n'est pas modifié."
+            choose = "Choisir un fichier"
+            cancel = "Annuler"
+        } else if locationstr.contains("de") {
+            title = "Datei öffnen"
+            message = "Die Werte einer .xlsx- oder .csv-Datei in Playground laden? Das ersetzt das aktuelle Playground-Blatt. Die Datei selbst wird nicht verändert."
+            choose = "Datei wählen"
+            cancel = "Abbrechen"
+        } else if locationstr.contains("da") {
+            title = "Åbn fil"
+            message = "Indlæse værdierne fra en .xlsx- eller .csv-fil i Playground? Det erstatter det nuværende Playground-ark. Selve filen ændres ikke."
+            choose = "Vælg fil"
+            cancel = "Annuller"
+        } else if locationstr.contains("es") {
+            title = "Abrir archivo"
+            message = "¿Cargar los valores de un archivo .xlsx o .csv en Playground? Esto reemplaza la hoja actual de Playground. El archivo en sí no se modifica."
+            choose = "Elegir archivo"
+            cancel = "Cancelar"
+        }
+
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: choose, style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            let picker = UIDocumentPickerViewController(
+                documentTypes: ["org.openxmlformats.spreadsheetml.sheet", "public.comma-separated-values-text"],
+                in: .import)
+            picker.delegate = self
+            self.present(picker, animated: true, completion: nil)
+        })
+        alert.addAction(UIAlertAction(title: cancel, style: .cancel, handler: nil))
+        present(alert, animated: true, completion: nil)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else { return }
+        switch url.pathExtension.lowercased() {
+        case "csv":
+            withPlaygroundLoading { [weak self] in
+                let parsed = ExcelHelper().parseCSVFile(at: url)
+                self?.replacePlaygroundSheet(content: parsed.content, location: parsed.location,
+                                             rowSize: parsed.rowSize, columnSize: parsed.columnSize)
+            }
+        case "xlsx":
+            let sheets = ExcelHelper().xlsxSheetList(path: url.path)
+            if sheets.count > 1 {
+                askWhichSheet(sheets) { [weak self] sheet in
+                    self?.importXlsxSheet(url: url, sheetPath: sheet.path)
+                }
+            } else if let sheet = sheets.first {
+                importXlsxSheet(url: url, sheetPath: sheet.path)
+            } else {
+                showOpenFileFailed()
+            }
+        default:
+            showOpenFileFailed()
+        }
+    }
+
+    func askWhichSheet(_ sheets: [(name: String, path: String)], completion: @escaping ((name: String, path: String)) -> Void) {
+        let alert = UIAlertController(title: "Sheet", message: nil, preferredStyle: .alert)
+        for sheet in sheets.prefix(20) {
+            alert.addAction(UIAlertAction(title: sheet.name, style: .default) { _ in
+                completion(sheet)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel, handler: nil))
+        present(alert, animated: true, completion: nil)
+    }
+
+    func importXlsxSheet(url: URL, sheetPath: String) {
+        withPlaygroundLoading { [weak self] in
+            guard let self = self else { return }
+            guard let parsed = ExcelHelper().readXlsxValues(path: url.path, sheetPath: sheetPath) else {
+                self.showOpenFileFailed()
+                return
+            }
+            let appd = UIApplication.shared.delegate as! AppDelegate
+            self.replacePlaygroundSheet(content: parsed.content, location: parsed.location,
+                                        rowSize: max(appd.DEFAULT_ROW_NUMBER, parsed.maxRow + 10),
+                                        columnSize: max(appd.DEFAULT_COLUMN_NUMBER, parsed.maxColumn + 1))
+        }
+    }
+
+    func replacePlaygroundSheet(content newContent: [String], location newLocation: [String], rowSize: Int, columnSize: Int) {
+        // an open graph would still be showing (and selecting into) the old data
+        tearDownHostingControllerIfPresent()
+
+        isExcel = false
+        content = newContent
+        location = newLocation
+        textsize = newContent.map { _ in String(selectingSize) }
+        bgcolor = newContent.map { _ in selectingBgColor }
+        tcolor = newContent.map { _ in selectingColor }
+        locationInExcel = []
+        ROWSIZE = rowSize
+        COLUMNSIZE = columnSize
+
+        saveAsLocalJson(filename: "csv_sheet1")
+        csvSheetLoad {
+            self.myCollectionView.collectionViewLayout.invalidateLayout()
+            self.myCollectionView.reloadData()
+        }
+    }
+
+    func showOpenFileFailed() {
+        let alert = UIAlertController(title: "Open File", message: "This file couldn't be read.", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default, handler: nil))
+        present(alert, animated: true, completion: nil)
+    }
+
+    // Same overlay + spinner as HomeController. The work still runs on the main thread
+    // (parseCSVFile reads AppDelegate); the async hop just lets the spinner paint first.
+    func withPlaygroundLoading(_ work: @escaping () -> Void) {
+        let overlay = UIView(frame: view.bounds)
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlay.backgroundColor = UIColor.black.withAlphaComponent(0.4)
+        let spinner = UIActivityIndicatorView(activityIndicatorStyle: .whiteLarge)
+        spinner.center = CGPoint(x: overlay.bounds.midX, y: overlay.bounds.midY)
+        spinner.autoresizingMask = [.flexibleTopMargin, .flexibleBottomMargin, .flexibleLeftMargin, .flexibleRightMargin]
+        overlay.addSubview(spinner)
+        view.addSubview(overlay)
+        spinner.startAnimating()
+
+        DispatchQueue.main.async {
+            work()
+            overlay.removeFromSuperview()
+        }
+    }
+
     @objc func quitPlaygroundAction(){
 //        let storyboard = UIStoryboard(name: "Main", bundle: nil)
 
