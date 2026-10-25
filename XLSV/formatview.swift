@@ -175,7 +175,7 @@ final class FontFamilyPickerSource: NSObject, UIPickerViewDataSource, UIPickerVi
     func pickerView(_ pickerView: UIPickerView, viewForRow row: Int, forComponent component: Int, reusing view: UIView?) -> UIView {
         let label = (view as? UILabel) ?? UILabel()
         let entry = CellFontCatalog.entries[row]
-        label.text = entry.label
+        label.text = entry.xlsxName == nil ? PanelStrings.defaultFont : entry.label
         label.textAlignment = .center
         if let name = entry.xlsxName, let family = CellFontCatalog.iosFamily(forXlsxName: name) {
             label.font = UIFont(descriptor: UIFontDescriptor(fontAttributes: [.family: family]), size: 16)
@@ -187,5 +187,39 @@ final class FontFamilyPickerSource: NSObject, UIPickerViewDataSource, UIPickerVi
 
     func pickerView(_ pickerView: UIPickerView, didSelectRow row: Int, inComponent component: Int) {
         onSelect?(row)
+    }
+}
+
+// Strings for the programmatic format/cell-size controls. The project has no
+// Localizable.strings -- like the rest of the code, this picks by the preferred
+// language's prefix, covering every .lproj the app ships, English otherwise.
+enum PanelStrings {
+    private static func pick(_ table: [String: String], en: String) -> String {
+        let lang = NSLocale.preferredLanguages.first ?? "en"
+        // zh-Hant must be checked before the bare "zh" fallback (Simplified).
+        if lang.hasPrefix("zh-Hant"), let s = table["zh-Hant"] { return s }
+        for (prefix, s) in table where prefix != "zh-Hant" && lang.hasPrefix(prefix) { return s }
+        return en
+    }
+
+    static var cellSize: String {
+        pick(["ja": "セルの大きさ", "zh": "单元格大小", "zh-Hant": "儲存格大小",
+              "fr": "Taille des cellules", "de": "Zellengröße", "es": "Tamaño de celda",
+              "it": "Dimensione celle", "ru": "Размер ячеек", "sv": "Cellstorlek",
+              "da": "Cellestørrelse", "ar": "حجم الخلية"], en: "Cell size")
+    }
+
+    static var cellFormat: String {
+        pick(["ja": "セルの書式", "zh": "单元格格式", "zh-Hant": "儲存格格式",
+              "fr": "Format de cellule", "de": "Zellenformat", "es": "Formato de celda",
+              "it": "Formato cella", "ru": "Формат ячейки", "sv": "Cellformat",
+              "da": "Celleformat", "ar": "تنسيق الخلية"], en: "Cell format")
+    }
+
+    static var defaultFont: String {
+        pick(["ja": "既定", "zh": "默认", "zh-Hant": "預設",
+              "fr": "Par défaut", "de": "Standard", "es": "Predeterminada",
+              "it": "Predefinito", "ru": "По умолчанию", "sv": "Standard",
+              "da": "Standard", "ar": "افتراضي"], en: "Default")
     }
 }

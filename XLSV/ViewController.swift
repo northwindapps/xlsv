@@ -5240,7 +5240,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         let button = UIButton(type: .system)
         button.setTitle("🔍", for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: 17)
-        button.accessibilityLabel = "Cell size"
+        button.accessibilityLabel = PanelStrings.cellSize
         button.translatesAutoresizingMaskIntoConstraints = false
         button.addTarget(self, action: #selector(toggleCellSizePopup), for: .touchUpInside)
         bar.addSubview(button)
@@ -5260,7 +5260,6 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             cellSizePopup = nil
             return
         }
-        let ja = (NSLocale.preferredLanguages.first ?? "en").hasPrefix("ja")
         let width = min(320, view.bounds.width - 16)
         let panel = UIView(frame: CGRect(x: (view.bounds.width - width) / 2,
                                          y: max(8, min(90, view.bounds.height - 120)),
@@ -5273,7 +5272,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         let title = UILabel(frame: CGRect(x: 12, y: 8, width: width - 64, height: 24))
         title.font = .systemFont(ofSize: 15, weight: .semibold)
         title.textColor = .black
-        let titleText = ja ? "セルの大きさ" : "Cell size"
+        let titleText = PanelStrings.cellSize
         title.text = "\(titleText): \(Int(cellSizeSlicer.value))"
         panel.addSubview(title)
 
@@ -5388,7 +5387,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         let button = UIButton(type: .system)
         button.setTitle("🎨", for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: 17)
-        button.accessibilityLabel = "Cell format"
+        button.accessibilityLabel = PanelStrings.cellFormat
         button.translatesAutoresizingMaskIntoConstraints = false
         button.addTarget(self, action: #selector(openFormatView), for: .touchUpInside)
         bar.addSubview(button)
