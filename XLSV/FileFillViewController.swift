@@ -336,6 +336,10 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     var selectingColor = "black"
     var selectingSize = 10
     var selectingBgColor = "white"
+    // Unlike Spreadsheet mode (ViewController.stickyStyle), selectingColor/
+    // BgColor/Size only *preview* on new cells here and aren't saved to the
+    // xlsx, and bold/italic don't carry over -- a deliberate difference, see
+    // todo.md "Carry-over (sticky) styles".
     // Font picker's last pick this run -- see ViewController's copy.
     var selectingFontRow: Int?
     var stickyFontName: String? {
@@ -680,7 +684,29 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
 
             if tcolor[i] != "black" || bgcolor[i] != "white" { debugNonDefaultColor += 1 }
         }
+        applyPendingStyleOverlay()
         print("DEBUG-RESOLVE cells=\(cellStyleId.count) inBoundsStyleIndex=\(debugInBoundsHits) withNonDefaultColor=\(debugNonDefaultColor) withBorder=\(debugWithBorder) withAlign=\(debugWithAlign) withBold=\(debugWithBold) withItalic=\(debugWithItalic)")
+    }
+
+    // resolveCellStyles() rebuilds every style array from cellStyleId +
+    // styles.xml, which only learns about in-app style edits at flush time
+    // (Save/Export). It runs after every cell-edit commit
+    // (patchJsonCacheAndRefresh), so without this, unsaved font/colour/size/
+    // bold edits silently reverted in the grid until the next save. Re-applies
+    // this sheet's pending edits on top so the preview matches what will be written.
+    private func applyPendingStyleOverlay() {
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        for (key, edit) in pendingStyleChanges.edits(forSheet: appd.wsSheetIndex) {
+            guard let gridKey = key.gridKey, let i = locationIndex(for: gridKey) else { continue }
+            if let hex = edit.textColorHex, i < tcolor.count { tcolor[i] = hex }
+            if let hex = edit.fillColorHex, i < bgcolor.count { bgcolor[i] = hex }
+            if let size = edit.fontSize, i < textsize.count {
+                textsize[i] = size == size.rounded() ? String(Int(size)) : String(size)
+            }
+            if let bold = edit.bold, i < cellBold.count { cellBold[i] = bold ? "1" : "0" }
+            if let italic = edit.italic, i < cellItalic.count { cellItalic[i] = italic ? "1" : "0" }
+            if let name = edit.fontName, i < cellFontName.count { cellFontName[i] = name }
+        }
     }
 
     // location/f_location/excelStyleLocation are scanned per-cell during rendering (up to

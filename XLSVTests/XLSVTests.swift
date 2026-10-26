@@ -103,6 +103,15 @@ final class XLSVTests: XCTestCase {
         XCTAssertEqual(idx, 0)
     }
 
+    func testPendingStyleKeyGridKey() {
+        XCTAssertEqual(PendingStyleEditKey(sheetIndex: 0, cellId: "A1").gridKey, "1,1")
+        XCTAssertEqual(PendingStyleEditKey(sheetIndex: 0, cellId: "B3").gridKey, "2,3")
+        XCTAssertEqual(PendingStyleEditKey(sheetIndex: 0, cellId: "Z10").gridKey, "26,10")
+        XCTAssertEqual(PendingStyleEditKey(sheetIndex: 0, cellId: "AA2").gridKey, "27,2")
+        XCTAssertNil(PendingStyleEditKey(sheetIndex: 0, cellId: "3B").gridKey)
+        XCTAssertNil(PendingStyleEditKey(sheetIndex: 0, cellId: "B").gridKey)
+    }
+
     func testStyleEditorNoOpWhenNothingChanges() throws {
         let editor = try XCTUnwrap(StyleTableEditor(stylesXML: sampleStylesXML))
         let idx = editor.styleIndex(baseXf: 1, textColorHex: nil, bgColorHex: nil, fontSize: nil)

@@ -403,6 +403,16 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     // While it names a font (not "Default"), every cell typed into afterwards
     // gets that font too -- see storeInput / excelEntry.
     var selectingFontRow: Int?
+    // Text colour / fill / size / bold / italic last picked in the format panel
+    // this run, carried on to every brand-new cell typed afterwards (storeInput)
+    // -- recorded as pending style edits for xlsx so the saved file matches the
+    // preview. Spreadsheet mode only (user decision 2026-10-26).
+    var stickyStyle = PendingStyleEdit()
+    // Set only while a multi-cell fill (1...10↓2, a:b:c→, ...) writes its
+    // cells: the start cell's look, copied onto every other cell the fill
+    // writes, Excel fill-handle style (user decision 2026-10-26). Applied in
+    // excelEntry. Spreadsheet mode only.
+    var fillFormatSource: (originRef: String, style: PendingStyleEdit)?
     var stickyFontName: String? {
         guard let row = selectingFontRow else { return nil }
         return CellFontCatalog.entries[row].xlsxName
@@ -742,7 +752,74 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
 
             if tcolor[i] != "black" || bgcolor[i] != "white" { debugNonDefaultColor += 1 }
         }
+        applyPendingStyleOverlay()
         print("DEBUG-RESOLVE cells=\(cellStyleId.count) inBoundsStyleIndex=\(debugInBoundsHits) withNonDefaultColor=\(debugNonDefaultColor) withBorder=\(debugWithBorder) withAlign=\(debugWithAlign) withBold=\(debugWithBold) withItalic=\(debugWithItalic)")
+    }
+
+    // resolveCellStyles() rebuilds every style array from cellStyleId +
+    // styles.xml, which only learns about in-app style edits at flush time
+    // (Save/Export). It runs after every cell-edit commit
+    // (patchJsonCacheAndRefresh), so without this, unsaved font/colour/size/
+    // bold edits silently reverted in the grid until the next save. Re-applies
+    // this sheet's pending edits on top so the preview matches what will be written.
+    private func applyPendingStyleOverlay() {
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        for (key, edit) in pendingStyleChanges.edits(forSheet: appd.wsSheetIndex) {
+            guard let gridKey = key.gridKey, let i = locationIndex(for: gridKey) else { continue }
+            applyStyleEditToSlot(edit, at: i)
+        }
+    }
+
+    private func applyStyleEditToSlot(_ edit: PendingStyleEdit, at i: Int) {
+        if let hex = edit.textColorHex, i < tcolor.count { tcolor[i] = hex }
+        if let hex = edit.fillColorHex, i < bgcolor.count { bgcolor[i] = hex }
+        if let size = edit.fontSize, i < textsize.count {
+            textsize[i] = size == size.rounded() ? String(Int(size)) : String(size)
+        }
+        if let bold = edit.bold {
+            while cellBold.count <= i { cellBold.append("0") }
+            cellBold[i] = bold ? "1" : "0"
+        }
+        if let italic = edit.italic {
+            while cellItalic.count <= i { cellItalic.append("0") }
+            cellItalic[i] = italic ? "1" : "0"
+        }
+        if let name = edit.fontName {
+            while cellFontName.count <= i { cellFontName.append("") }
+            cellFontName[i] = name
+        }
+    }
+
+    // The start cell's effective look (file style + unsaved edits, as currently
+    // shown) as a full PendingStyleEdit, for fillFormatSource. nil when the cell
+    // has no visible formatting, so a plain fill doesn't stamp explicit
+    // black/size-11 fonts onto every target cell.
+    func fillFormatSnapshot(originKey: String, originRef: String) -> (originRef: String, style: PendingStyleEdit)? {
+        guard isExcel, let o = locationIndex(for: originKey) else { return nil }
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        let text = o < tcolor.count ? tcolor[o] : "black"
+        let fill = o < bgcolor.count ? bgcolor[o] : "white"
+        let size = o < textsize.count ? Double(textsize[o]) : nil
+        let bold = o < cellBold.count && cellBold[o] == "1"
+        let italic = o < cellItalic.count && cellItalic[o] == "1"
+        let fontName = o < cellFontName.count ? cellFontName[o] : ""
+        let defaultSize = Double(appd.fontSizes.first ?? "")
+
+        let plainText = text == "black" || text.uppercased() == "#000000"
+        let plainFill = fill == "white" || fill.uppercased() == "#FFFFFF"
+        let defaultFont = fontName.isEmpty || fontName == appd.fontNames.first
+        let hasPending = pendingStyleChanges.edits[PendingStyleEditKey(sheetIndex: appd.wsSheetIndex, cellId: originRef)] != nil
+        guard hasPending || !plainText || !plainFill || bold || italic || !defaultFont
+                || (size != nil && defaultSize != nil && size != defaultSize) else { return nil }
+
+        var style = PendingStyleEdit()
+        style.textColorHex = cellColorHex(text)
+        if !plainFill { style.fillColorHex = cellColorHex(fill) }
+        if let size = size, size > 0 { style.fontSize = size }
+        style.bold = bold
+        style.italic = italic
+        if !fontName.isEmpty { style.fontName = fontName }
+        return (originRef, style)
     }
 
     // location/f_location/excelStyleLocation are scanned per-cell during rendering (up to
@@ -5147,6 +5224,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         let i = ensureRenderSlot(cursorKey: IP, excelRef: isExcel ? getIndexlabelForExcel() : IP)
         textsize[i] = String(rounded)
         selectingSize = rounded
+        stickyStyle.fontSize = Double(rounded)
 
         // xlsx: record the font-size change for the styles.xml rewrite on save
         // (see PendingStyleChangeSet / StyleTableEditor).
@@ -5512,6 +5590,8 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         while cellItalic.count <= i { cellItalic.append("0") }
         cellBold[i] = bold ? "1" : "0"
         cellItalic[i] = italic ? "1" : "0"
+        stickyStyle.bold = bold
+        stickyStyle.italic = italic
 
         if isExcel {
             let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
@@ -6295,6 +6375,8 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         }
         
         if (element.contains(":") && element.contains("↓"))  || (element.contains(":") && element.contains("←")) || (element.contains(":") && element.contains("↑"))  || (element.contains(":") && element.contains("→")) {
+            fillFormatSource = fillFormatSnapshot(originKey: IP, originRef: getExcelColumnName(columnNumber: IP_i) + String(IP_s))
+            defer { fillFormatSource = nil }
             
             element = element.replacingOccurrences(of: "→", with: "").replacingOccurrences(of: "↓", with: "").replacingOccurrences(of: "↑", with: "").replacingOccurrences(of: "←", with: "")
             //20200502
@@ -6533,6 +6615,8 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         }
         
         if (element.contains(":") && element.contains("↓"))  || (element.contains(":") && element.contains("←")) || (element.contains(":") && element.contains("↑"))  || (element.contains(":") && element.contains("→")) {
+            fillFormatSource = fillFormatSnapshot(originKey: IP, originRef: getExcelColumnName(columnNumber: IP_i) + String(IP_s))
+            defer { fillFormatSource = nil }
             
             element = element.replacingOccurrences(of: "→", with: "").replacingOccurrences(of: "↓", with: "").replacingOccurrences(of: "↑", with: "").replacingOccurrences(of: "←", with: "")
             //20200502
@@ -6764,6 +6848,16 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             // real xlsx write only happens at Export/Save/sheet-management ops/
             // the daily-backup dialog/backgrounding (flushPendingXlsxChangesIfNeeded).
             pendingXlsxChanges.record(sheetIndex: appd.wsSheetIndex, cellId: cellId, content: element, calculatedValue: calculated)
+            if let fill = fillFormatSource, cellId != fill.originRef {
+                pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: cellId,
+                                           textColorHex: fill.style.textColorHex, fillColorHex: fill.style.fillColorHex,
+                                           fontSize: fill.style.fontSize, bold: fill.style.bold,
+                                           italic: fill.style.italic, fontName: fill.style.fontName)
+                if let gridKey = PendingStyleEditKey(sheetIndex: appd.wsSheetIndex, cellId: cellId).gridKey,
+                   let i = locationIndex(for: gridKey) {
+                    applyStyleEditToSlot(fill.style, at: i)
+                }
+            }
             if let name = stickyFontName, !element.isEmpty {
                 pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: cellId, fontName: name)
             }
@@ -7452,13 +7546,30 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                     let newIndex = content.count - 1
                     let parts = IPd.components(separatedBy: ",")
                     if let colStr = parts.first, let colInt = Int(colStr), let rowStr = parts.last {
-                        locationInExcel.append(getExcelColumnName(columnNumber: colInt) + rowStr)
+                        let ref = getExcelColumnName(columnNumber: colInt) + rowStr
+                        locationInExcel.append(ref)
+                        if isExcel && !stickyStyle.isEmpty {
+                            pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: ref,
+                                                       textColorHex: stickyStyle.textColorHex,
+                                                       fillColorHex: stickyStyle.fillColorHex,
+                                                       fontSize: stickyStyle.fontSize,
+                                                       bold: stickyStyle.bold, italic: stickyStyle.italic)
+                        }
                     } else {
                         locationInExcel.append("")
                     }
                     recalculateAfterEdit(index: newIndex, posKey: IPd)
                 }
 
+                let newIndex = content.count - 1
+                if let bold = stickyStyle.bold {
+                    while cellBold.count <= newIndex { cellBold.append("0") }
+                    cellBold[newIndex] = bold ? "1" : "0"
+                }
+                if let italic = stickyStyle.italic {
+                    while cellItalic.count <= newIndex { cellItalic.append("0") }
+                    cellItalic[newIndex] = italic ? "1" : "0"
+                }
             }
             if let name = stickyFontName, let i = locationIndex(for: IPd) {
                 while cellFontName.count <= i { cellFontName.append("") }
@@ -8086,6 +8197,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
             let ref = getIndexlabelForExcel()
             if let hex = cellColorHex(value) {
+                if isBg { stickyStyle.fillColorHex = hex } else { stickyStyle.textColorHex = hex }
                 if isBg {
                     pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: ref, fillColorHex: hex)
                 } else {

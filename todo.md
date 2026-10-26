@@ -410,8 +410,33 @@ else appends). `testExtractStyle` already parses `<b>`/`<i>` so it reads back on
 Live preview via `cellBold[i]`/`cellItalic[i]`. CSV: preview only, not persisted to the
 JSON sidecar.
 
-Font-family picker (`fonttypeselector` UIPickerView, added to the xib but NOT wired) --
-see separate todo below.
+Font-family picker -- done 2026-10-25 in both modes (Spreadsheet device-verified); see the
+section below for the original plan.
+
+### Carry-over ("sticky") styles -- Spreadsheet mode differs from Form Fill (2026-10-26)
+
+What the format panel's last choices do to cells typed *afterwards* in the same app run:
+
+| Setting | Spreadsheet mode (ViewController) | Form Fill (FileFillViewController) |
+|---|---|---|
+| Font | every typed cell; saved to xlsx | every typed cell; saved to xlsx |
+| Text colour / fill / size | new (empty) cells only; **saved to xlsx** | new cells only; **preview only, not saved** |
+| Bold / Italic | new cells only; **saved to xlsx** | not carried over |
+
+- This difference is deliberate (user decision 2026-10-26) -- don't "fix" Form Fill to match
+  without asking.
+- Spreadsheet: `stickyStyle: PendingStyleEdit` (set in fonteditmode / sliderValueChanged /
+  boldItalicChanged) is recorded as a pending style edit for each brand-new cell in
+  `storeInput`'s add branch. Font: `selectingFontRow` / `stickyFontName` in both controllers.
+- Choosing "Default" stops the font carry-over; "Normal" stops bold/italic. Colour/size have no
+  off switch -- picking black / white / another size replaces them. Everything resets on relaunch.
+- Multi-cell fills (`1...10↓2`, `a:b:c→`, ...) copy the **start cell's** format (font, text
+  colour, fill, size, bold/italic) onto every other cell they write, overwriting those cells'
+  own format, Excel fill-handle style -- Spreadsheet mode only (`fillFormatSource`, set in
+  `input()`/`virtual_input()`'s multi-cell branch, applied in `excelEntry`). A start cell with
+  no visible formatting copies nothing.
+- Unsaved style edits are re-applied after every refresh by `applyPendingStyleOverlay()`
+  (both controllers), so the grid matches what will be written on Save/Export.
 
 What landed:
 - `StyleTableEditor.swift` -- parses styles.xml, find-or-create over fonts/fills/cellXfs,

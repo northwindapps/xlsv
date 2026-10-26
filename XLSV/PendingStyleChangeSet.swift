@@ -19,6 +19,23 @@ import Foundation
 struct PendingStyleEditKey: Hashable {
     let sheetIndex: Int
     let cellId: String   // A1-style, same as PendingXlsxEditKey
+
+    /// The grid's "col,row" location key for cellId ("B3" -> "2,3", column A = 1).
+    var gridKey: String? {
+        var col = 0
+        var digits = ""
+        for ch in cellId.uppercased() {
+            if let v = ch.asciiValue, v >= 65, v <= 90, digits.isEmpty {
+                col = col * 26 + Int(v - 64)
+            } else if ch.isNumber {
+                digits.append(ch)
+            } else {
+                return nil
+            }
+        }
+        guard col > 0, let row = Int(digits) else { return nil }
+        return "\(col),\(row)"
+    }
 }
 
 struct PendingStyleEdit {
