@@ -75,12 +75,6 @@
 		79EC491B37F5A13946B5A3AD /* RecoveredFilesViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F810661D2EBD599071364769 /* RecoveredFilesViewController.swift */; };
 		7F7BE06BF6EABB72BF5C6090 /* SpeechInputHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08B7EF2A70DF7C858A22C13F /* SpeechInputHelper.swift */; };
 		8971BBF5FAA40EF90F14ED03 /* CellStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C076B50B1FF440F7B42B318 /* CellStore.swift */; };
-		AE1A0000000000000000B001 /* AIKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1A0000000000000000F001 /* AIKeychain.swift */; };
-		AE1A0000000000000000B002 /* AIConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1A0000000000000000F002 /* AIConfig.swift */; };
-		AE1A0000000000000000B003 /* SheetContextBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1A0000000000000000F003 /* SheetContextBuilder.swift */; };
-		AE1A0000000000000000B004 /* OpenAIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1A0000000000000000F004 /* OpenAIClient.swift */; };
-		AE1A0000000000000000B005 /* AISpreadsheetBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1A0000000000000000F005 /* AISpreadsheetBridge.swift */; };
-		AE1A0000000000000000B006 /* AIChatViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1A0000000000000000F006 /* AIChatViewController.swift */; };
 		8D3014511F0A74720026E961 /* Datainputview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D3014501F0A74720026E961 /* Datainputview.swift */; };
 		8D3863D41F0C4C3C00F2220D /* Datainput.xib in Resources */ = {isa = PBXBuildFile; fileRef = 8D3863D61F0C4C3C00F2220D /* Datainput.xib */; };
 		8D6A11361E4D6A3D00019BEA /* formatview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D6A11351E4D6A3D00019BEA /* formatview.swift */; };
@@ -93,10 +87,16 @@
 		8DB177B51E1499F0009DCD75 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 8DB177B71E1499F0009DCD75 /* InfoPlist.strings */; };
 		8DF476F01E6C2B020006D940 /* formatviewboard.xib in Resources */ = {isa = PBXBuildFile; fileRef = 8DF476F21E6C2B020006D940 /* formatviewboard.xib */; };
 		8DF796AE1E4E799500BE7D38 /* NilController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DF796AD1E4E799500BE7D38 /* NilController.swift */; };
-		D7171088DEDDB576E261E29F /* PendingXlsxChangeSet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9242191E789C6A0167404AD /* PendingXlsxChangeSet.swift */; };
+		AE1A0000000000000000B001 /* AIKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1A0000000000000000F001 /* AIKeychain.swift */; };
+		AE1A0000000000000000B002 /* AIConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1A0000000000000000F002 /* AIConfig.swift */; };
+		AE1A0000000000000000B003 /* SheetContextBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1A0000000000000000F003 /* SheetContextBuilder.swift */; };
+		AE1A0000000000000000B004 /* OpenAIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1A0000000000000000F004 /* OpenAIClient.swift */; };
+		AE1A0000000000000000B005 /* AISpreadsheetBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1A0000000000000000F005 /* AISpreadsheetBridge.swift */; };
+		AE1A0000000000000000B006 /* AIChatViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1A0000000000000000F006 /* AIChatViewController.swift */; };
 		B11CE5701A2B3C4D5E6F7081 /* StyleTableEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11CE5701A2B3C4D5E6F7080 /* StyleTableEditor.swift */; };
-		C11CE5701A2B3C4D5E6F7091 /* SheetImageReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11CE5701A2B3C4D5E6F7090 /* SheetImageReader.swift */; };
 		B22DF6812B3C4D5E6F708193 /* PendingStyleChangeSet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A22DF6812B3C4D5E6F708192 /* PendingStyleChangeSet.swift */; };
+		C11CE5701A2B3C4D5E6F7091 /* SheetImageReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11CE5701A2B3C4D5E6F7090 /* SheetImageReader.swift */; };
+		D7171088DEDDB576E261E29F /* PendingXlsxChangeSet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9242191E789C6A0167404AD /* PendingXlsxChangeSet.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -114,12 +114,6 @@
 		0C586970C0B65A43B22438D0 /* LegacyFileCheckViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyFileCheckViewController.swift; sourceTree = "<group>"; };
 		1036C35379645F1FE25DDFFE /* Pods-MultiDirectionCollectionView.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-MultiDirectionCollectionView.release.xcconfig"; path = "Target Support Files/Pods-MultiDirectionCollectionView/Pods-MultiDirectionCollectionView.release.xcconfig"; sourceTree = "<group>"; };
 		1C076B50B1FF440F7B42B318 /* CellStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CellStore.swift; sourceTree = "<group>"; };
-		AE1A0000000000000000F001 /* AIKeychain.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AIKeychain.swift; sourceTree = "<group>"; };
-		AE1A0000000000000000F002 /* AIConfig.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AIConfig.swift; sourceTree = "<group>"; };
-		AE1A0000000000000000F003 /* SheetContextBuilder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SheetContextBuilder.swift; sourceTree = "<group>"; };
-		AE1A0000000000000000F004 /* OpenAIClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OpenAIClient.swift; sourceTree = "<group>"; };
-		AE1A0000000000000000F005 /* AISpreadsheetBridge.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AISpreadsheetBridge.swift; sourceTree = "<group>"; };
-		AE1A0000000000000000F006 /* AIChatViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AIChatViewController.swift; sourceTree = "<group>"; };
 		2B0FEECF2F782629005BF38E /* Main.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = Main.storyboard; sourceTree = "<group>"; };
 		2B26DDA22F9E3E4700109430 /* 1sheetinitialXLSX.xlsx */ = {isa = PBXFileReference; lastKnownFileType = file; path = 1sheetinitialXLSX.xlsx; sourceTree = "<group>"; };
 		2B2DAAEC2C07881E00C149A5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -232,11 +226,17 @@
 		8DF476F81E6C2B9B0006D940 /* de */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = de; path = de.lproj/formatviewboard.strings; sourceTree = "<group>"; };
 		8DF476FC1E6C2C7B0006D940 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/formatviewboard.strings"; sourceTree = "<group>"; };
 		8DF796AD1E4E799500BE7D38 /* NilController.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = NilController.swift; sourceTree = "<group>"; };
-		A9242191E789C6A0167404AD /* PendingXlsxChangeSet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingXlsxChangeSet.swift; sourceTree = "<group>"; };
 		A11CE5701A2B3C4D5E6F7080 /* StyleTableEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StyleTableEditor.swift; sourceTree = "<group>"; };
-		C11CE5701A2B3C4D5E6F7090 /* SheetImageReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetImageReader.swift; sourceTree = "<group>"; };
 		A22DF6812B3C4D5E6F708192 /* PendingStyleChangeSet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingStyleChangeSet.swift; sourceTree = "<group>"; };
+		A9242191E789C6A0167404AD /* PendingXlsxChangeSet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingXlsxChangeSet.swift; sourceTree = "<group>"; };
+		AE1A0000000000000000F001 /* AIKeychain.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AIKeychain.swift; sourceTree = "<group>"; };
+		AE1A0000000000000000F002 /* AIConfig.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AIConfig.swift; sourceTree = "<group>"; };
+		AE1A0000000000000000F003 /* SheetContextBuilder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SheetContextBuilder.swift; sourceTree = "<group>"; };
+		AE1A0000000000000000F004 /* OpenAIClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OpenAIClient.swift; sourceTree = "<group>"; };
+		AE1A0000000000000000F005 /* AISpreadsheetBridge.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AISpreadsheetBridge.swift; sourceTree = "<group>"; };
+		AE1A0000000000000000F006 /* AIChatViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AIChatViewController.swift; sourceTree = "<group>"; };
 		BB5F65B16AF8F8F0FE7B1104 /* Pods_MultiDirectionCollectionView.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_MultiDirectionCollectionView.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		C11CE5701A2B3C4D5E6F7090 /* SheetImageReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetImageReader.swift; sourceTree = "<group>"; };
 		E3A60D7E0A6F9F1EE0DE62F1 /* Pods_XLSV.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_XLSV.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		F3156E3FD5FC5086E4F2AEBA /* Pods-MultiDirectionCollectionView.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-MultiDirectionCollectionView.debug.xcconfig"; path = "Target Support Files/Pods-MultiDirectionCollectionView/Pods-MultiDirectionCollectionView.debug.xcconfig"; sourceTree = "<group>"; };
 		F810661D2EBD599071364769 /* RecoveredFilesViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecoveredFilesViewController.swift; sourceTree = "<group>"; };
@@ -1025,7 +1025,7 @@
 				CODE_SIGN_ENTITLEMENTS = XLSV/XLSV.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3.0.0;
+				CURRENT_PROJECT_VERSION = 3.0.3;
 				DEVELOPMENT_TEAM = 637JS3JU7M;
 				ENABLE_BITCODE = NO;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -1046,7 +1046,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.0.0;
+				MARKETING_VERSION = 3.0.3;
 				ONLY_ACTIVE_ARCH = YES;
 				"OTHER_LDFLAGS[arch=*]" = (
 					"$(inherited)",
@@ -1081,7 +1081,7 @@
 				CODE_SIGN_ENTITLEMENTS = XLSV/XLSV.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3.0.0;
+				CURRENT_PROJECT_VERSION = 3.0.3;
 				DEVELOPMENT_TEAM = 637JS3JU7M;
 				ENABLE_BITCODE = NO;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -1098,7 +1098,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.0.0;
+				MARKETING_VERSION = 3.0.3;
 				ONLY_ACTIVE_ARCH = YES;
 				"OTHER_LDFLAGS[arch=*]" = (
 					"$(inherited)",

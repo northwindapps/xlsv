@@ -216,6 +216,20 @@ enum PanelStrings {
               "da": "Celleformat", "ar": "تنسيق الخلية"], en: "Cell format")
     }
 
+    static var undo: String {
+        pick(["ja": "取り消す", "zh": "撤销", "zh-Hant": "還原",
+              "fr": "Annuler", "de": "Widerrufen", "es": "Deshacer",
+              "it": "Annulla", "ru": "Отменить", "sv": "Ångra",
+              "da": "Fortryd", "ar": "تراجع"], en: "Undo")
+    }
+
+    static var redo: String {
+        pick(["ja": "やり直す", "zh": "重做", "zh-Hant": "重做",
+              "fr": "Rétablir", "de": "Wiederholen", "es": "Rehacer",
+              "it": "Ripeti", "ru": "Повторить", "sv": "Gör om",
+              "da": "Annuller fortryd", "ar": "إعادة"], en: "Redo")
+    }
+
     static var defaultFont: String {
         pick(["ja": "既定", "zh": "默认", "zh-Hant": "預設",
               "fr": "Par défaut", "de": "Standard", "es": "Predeterminada",

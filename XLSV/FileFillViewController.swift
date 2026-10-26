@@ -742,6 +742,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     // see PendingStyleChangeSet.swift + StyleTableEditor.swift). Resolved through
     // StyleTableEditor at flush time; cleared alongside pendingXlsxChanges.
     let pendingStyleChanges = PendingStyleChangeSet()
+    let undoStack = CellEditUndoStack()
 
     private func invalidateLocationIndexCache() {
         locationIndexCacheCount = -1
@@ -1802,7 +1803,10 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         present(viewer, animated: true)
     }
 
-    func loadExcelSheet(idx: Int, completion: (() -> Void)? = nil) {
+    func loadExcelSheet(idx: Int, clearUndo: Bool = true, completion: (() -> Void)? = nil) {
+        // Any full reload except the one right after a cell edit may move
+        // cells around (sheet switch, row/col ops, file open) -- see CellEditUndoStack.
+        if clearUndo { undoStack.clear() }
         // Persisted here (rather than only on background/terminate) so an eviction
         // kill at any point still has the last successfully-requested sheet on
         // disk -- appd.wsSheetIndex itself is in-memory only and resets to 1 on a
@@ -2035,7 +2039,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         if useFastCellEditReload {
             patchJsonCacheAndRefresh(idx: idx, completion: completion)
         } else {
-            loadExcelSheet(idx: idx, completion: completion)
+            loadExcelSheet(idx: idx, clearUndo: false, completion: completion)
         }
     }
 
@@ -2302,6 +2306,10 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             sum_str = ""
         }
         
+        datainputview.undoButton.addTarget(self, action: #selector(undoCellEdit), for: .touchUpInside)
+        datainputview.redoButton.addTarget(self, action: #selector(redoCellEdit), for: .touchUpInside)
+        undoStack.onChange = { [weak self] in self?.updateUndoRedoButtons() }
+        updateUndoRedoButtons()
         self.view.addSubview(datainputview)
 
         
@@ -5409,6 +5417,58 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         myCollectionView.reloadData()
     }
 
+    // MARK: - Undo / redo (cell values only) -- see CellEditUndoStack
+
+    @objc func undoCellEdit() {
+        guard let step = undoStack.popUndo() else { return }
+        replayCellEdits(step.reversed(), useOldValues: true)
+    }
+
+    @objc func redoCellEdit() {
+        guard let step = undoStack.popRedo() else { return }
+        replayCellEdits(step, useOldValues: false)
+    }
+
+    // Writes the values back through the normal commit path (storeInput +
+    // excelEntry), so pending xlsx changes, formula recalc and the refresh
+    // behave exactly as for a typed edit. isReplaying keeps the replay out of
+    // the undo history and off the carry-over styling.
+    private func replayCellEdits(_ records: [CellEditRecord], useOldValues: Bool) {
+        guard !records.isEmpty else { return }
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        undoStack.isReplaying = true
+        for record in records {
+            let value = useOldValues ? record.oldValue : record.newValue
+            storeInput(IPd: record.location, elementd: value)
+            let parts = record.location.components(separatedBy: ",")
+            if parts.count == 2, let col = Int(parts[0]) {
+                // excelEntry treats " " as "clear this cell" (see input()).
+                _ = excelEntry(srcString: value.isEmpty ? " " : value,
+                               cellId: getExcelColumnName(columnNumber: col) + parts[1])
+            }
+        }
+        undoStack.isReplaying = false
+
+        if datainputview != nil {
+            datainputview.stringbox.text = locationIndex(for: cursor).map { content[$0] } ?? ""
+        }
+        saveuserF()
+        saveuserD()
+        if !isExcel {
+            saveAsLocalJson(filename: "csv_sheet1")
+        }
+        applyCellEditAndRefresh(idx: appd.wsSheetIndex) {
+            self.myCollectionView.collectionViewLayout.invalidateLayout()
+            self.myCollectionView.reloadData()
+        }
+    }
+
+    private func updateUndoRedoButtons() {
+        guard datainputview != nil else { return }
+        datainputview.undoButton.isEnabled = undoStack.canUndo
+        datainputview.redoButton.isEnabled = undoStack.canRedo
+    }
+
     @objc func c1(_ sender:UIButton)
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
@@ -6823,7 +6883,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             // real xlsx write only happens at Export/Save
             // (flushPendingXlsxChangesIfNeeded).
             pendingXlsxChanges.record(sheetIndex: appd.wsSheetIndex, cellId: cellId, content: element, calculatedValue: calculated)
-            if let name = stickyFontName, !element.isEmpty {
+            if let name = stickyFontName, !element.isEmpty, !undoStack.isReplaying {
                 pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: cellId, fontName: name)
             }
             updateUnsavedDataReminderVisibility()
@@ -7455,7 +7515,9 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
         let oldValue = locationIndex(for: IPd).map { content[$0] } ?? ""
         if oldValue != elementd {
-            appd.editHistory.append(CellEditRecord(location: IPd, oldValue: oldValue, newValue: elementd, timestamp: Date()))
+            let record = CellEditRecord(location: IPd, oldValue: oldValue, newValue: elementd, timestamp: Date())
+            appd.editHistory.append(record)
+            undoStack.record(record)
         }
 
         if elementd.replacingOccurrences(of: " ", with: "").count > 0{
@@ -7485,20 +7547,16 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                 content.append(isCSV ? elementd : transformFormulaSyntax(elementd))
                 location.append(IPd)
 
-                switch UIDevice.current.userInterfaceIdiom {
-                case .pad:
-                    //updated
+                // An undo/redo restoring a cell shouldn't pick up the format
+                // panel's current colour/size -- only typed cells do.
+                if undoStack.isReplaying {
+                    textsize.append("10")
+                    bgcolor.append("white")
+                    tcolor.append("black")
+                } else {
                     textsize.append(String(selectingSize))
                     bgcolor.append(selectingBgColor)
                     tcolor.append(selectingColor)
-                    break
-
-                default:
-                    //updated
-                    textsize.append(String(selectingSize))
-                    bgcolor.append(selectingBgColor)
-                    tcolor.append(selectingColor)
-                    break
                 }
 
                 // First entry into a previously-empty cell -- locationInExcel
@@ -7516,7 +7574,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                 }
 
             }
-            if let name = stickyFontName, let i = locationIndex(for: IPd) {
+            if let name = stickyFontName, !undoStack.isReplaying, let i = locationIndex(for: IPd) {
                 while cellFontName.count <= i { cellFontName.append("") }
                 cellFontName[i] = name
             }

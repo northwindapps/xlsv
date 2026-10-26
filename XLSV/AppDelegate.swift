@@ -21,6 +21,64 @@ struct CellEditRecord {
     let timestamp: Date
 }
 
+// Undo/redo of cell *values* (not formatting) for the input bar's buttons.
+// One step = every cell a single commit wrote (an Enter, a 1...10↓ fill, a
+// paste): records arriving in the same main-run-loop turn are grouped, and
+// the group closes on the next turn -- so callers don't have to bracket each
+// input path. Owned per controller; cleared on any full sheet load other
+// than a cell-edit refresh (sheet switch, row/col ops, file open), since a
+// "col,row" key from before those may point at a different cell after.
+final class CellEditUndoStack {
+    private(set) var undoSteps: [[CellEditRecord]] = []
+    private(set) var redoSteps: [[CellEditRecord]] = []
+    private var groupOpen = false
+    // Set while undo/redo replays values through storeInput, so the replay
+    // isn't itself recorded (and callers can skip carry-over styling).
+    var isReplaying = false
+    var onChange: (() -> Void)?
+
+    var canUndo: Bool { !undoSteps.isEmpty }
+    var canRedo: Bool { !redoSteps.isEmpty }
+
+    func record(_ edit: CellEditRecord) {
+        guard !isReplaying else { return }
+        if groupOpen, !undoSteps.isEmpty {
+            undoSteps[undoSteps.count - 1].append(edit)
+        } else {
+            undoSteps.append([edit])
+            redoSteps.removeAll()
+            groupOpen = true
+            DispatchQueue.main.async { [weak self] in self?.groupOpen = false }
+            if undoSteps.count > 100 { undoSteps.removeFirst() }
+        }
+        onChange?()
+    }
+
+    func popUndo() -> [CellEditRecord]? {
+        guard let step = undoSteps.popLast() else { return nil }
+        groupOpen = false
+        redoSteps.append(step)
+        onChange?()
+        return step
+    }
+
+    func popRedo() -> [CellEditRecord]? {
+        guard let step = redoSteps.popLast() else { return nil }
+        groupOpen = false
+        undoSteps.append(step)
+        onChange?()
+        return step
+    }
+
+    func clear() {
+        guard canUndo || canRedo else { return }
+        undoSteps.removeAll()
+        redoSteps.removeAll()
+        groupOpen = false
+        onChange?()
+    }
+}
+
 @UIApplicationMain
 //https://stackoverflow.com/questions/46648834/ld-entry-point-main-undefined-for-architecture-x86-64-xcode-9
 class AppDelegate: UIResponder, UIApplicationDelegate {

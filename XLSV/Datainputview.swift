@@ -98,6 +98,11 @@ class Datainputview: UIView {
         setup()
     }
     
+    // Undo/redo (cell values) -- added in code, the nibs have no slot for them.
+    // Targets are wired by the owning controller's opendatainputview().
+    let undoButton = UIButton(type: .system)
+    let redoButton = UIButton(type: .system)
+
     func setup()
     {
         view = loadviewfromNib()
@@ -105,7 +110,34 @@ class Datainputview: UIView {
         //http://stackoverflow.com/questions/30867325/binary-operator-cannot-be-applied-to-two-UIView.AutoresizingMask-operands
         view.autoresizingMask = [UIView.AutoresizingMask.flexibleWidth, UIView.AutoresizingMask.flexibleHeight]
         addSubview(view)
-        
+        installUndoRedoButtons()
+    }
+
+    private func installUndoRedoButtons() {
+        undoButton.setImage(UIImage(systemName: "arrow.uturn.backward"), for: .normal)
+        redoButton.setImage(UIImage(systemName: "arrow.uturn.forward"), for: .normal)
+        undoButton.tintColor = .white
+        redoButton.tintColor = .white
+        undoButton.accessibilityLabel = PanelStrings.undo
+        redoButton.accessibilityLabel = PanelStrings.redo
+        undoButton.isEnabled = false
+        redoButton.isEnabled = false
+
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            // Empty stretch of the top formula-button row, between PI and ◉.
+            undoButton.frame = CGRect(x: 410, y: 2, width: 50, height: 30)
+            redoButton.frame = CGRect(x: 468, y: 2, width: 50, height: 30)
+        } else {
+            // The phone bar is full: narrow the text box and stack the two
+            // buttons in the strip that frees up.
+            if let box = stringbox {
+                box.frame.size.width -= 34
+                undoButton.frame = CGRect(x: box.frame.maxX + 2, y: 1, width: 30, height: 28)
+                redoButton.frame = CGRect(x: box.frame.maxX + 2, y: 31, width: 30, height: 28)
+            }
+        }
+        view.addSubview(undoButton)
+        view.addSubview(redoButton)
     }
     
 //    @objc func detectPan(_ recognizer:UIPanGestureRecognizer) {

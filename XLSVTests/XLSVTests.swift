@@ -103,6 +103,37 @@ final class XLSVTests: XCTestCase {
         XCTAssertEqual(idx, 0)
     }
 
+    func testUndoStackGroupsOneRunLoopTurnIntoOneStep() {
+        let stack = CellEditUndoStack()
+        func rec(_ loc: String, _ old: String, _ new: String) -> CellEditRecord {
+            CellEditRecord(location: loc, oldValue: old, newValue: new, timestamp: Date())
+        }
+        // A fill writes several cells synchronously -> one step.
+        stack.record(rec("1,1", "", "1"))
+        stack.record(rec("1,2", "", "3"))
+        stack.record(rec("1,3", "x", "5"))
+        XCTAssertEqual(stack.undoSteps.count, 1)
+        XCTAssertEqual(stack.undoSteps.first?.count, 3)
+
+        let nextTurn = expectation(description: "next run-loop turn")
+        DispatchQueue.main.async {
+            stack.record(rec("2,1", "", "a"))   // a later Enter -> its own step
+            XCTAssertEqual(stack.undoSteps.count, 2)
+
+            XCTAssertEqual(stack.popUndo()?.first?.location, "2,1")
+            XCTAssertTrue(stack.canRedo)
+            stack.isReplaying = true
+            stack.record(rec("2,1", "a", ""))  // the replay itself isn't recorded
+            stack.isReplaying = false
+            XCTAssertEqual(stack.undoSteps.count, 1)
+
+            stack.record(rec("3,1", "", "b"))   // a new edit clears redo
+            XCTAssertFalse(stack.canRedo)
+            nextTurn.fulfill()
+        }
+        wait(for: [nextTurn], timeout: 2)
+    }
+
     func testPendingStyleKeyGridKey() {
         XCTAssertEqual(PendingStyleEditKey(sheetIndex: 0, cellId: "A1").gridKey, "1,1")
         XCTAssertEqual(PendingStyleEditKey(sheetIndex: 0, cellId: "B3").gridKey, "2,3")
