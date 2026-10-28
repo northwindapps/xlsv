@@ -705,6 +705,12 @@ class Service {
         let styleAttr = styleIdx > 0 ? " s=\"\(styleIdx)\"" : ""
         let trimmed = content.replacingOccurrences(of: " ", with: "")
 
+        // An erased cell keeps only its style. Falling through to the t="s" branch
+        // below wrote <v></v> -- an empty shared-string index, which readExcel2
+        // mis-aligned so the next string in the column showed up in this cell.
+        if trimmed.isEmpty {
+            return "<c r=\"\(ref)\"\(styleAttr)/>"
+        }
         if trimmed.hasPrefix("=") {
             let formula = xmlEscapeText(String(trimmed.dropFirst()))
             if let fIdx = calculatedLocation.firstIndex(of: ref), fIdx < calculated.count {
@@ -2548,7 +2554,9 @@ class Service {
                                     sheetXmlString += "<c r=\"\(cell.excelRef)\"\(styleAttr)><v>\(cell.content.replacingOccurrences(of: " ", with: ""))</v></c>"
                                 }
                                 else{
-                                    print("something went wrong, no index")
+                                    // Text with no sharedStrings entry (e.g. an inline string
+                                    // from openpyxl/pandas) -- write it inline rather than drop it.
+                                    sheetXmlString += "<c r=\"\(cell.excelRef)\"\(styleAttr) t=\"inlineStr\"><is><t xml:space=\"preserve\">\(xmlEscapeText(cell.content))</t></is></c>"
                                 }
                             }
                             

@@ -24,7 +24,10 @@ class RangeSelectionOpsView: UIView {
     
     @IBOutlet weak var `return`: UIButton!
     
+    // "Copy" (the xib's former "Copy & Paste" button) -- Paste is added in code.
     @IBOutlet weak var copyandpaste: UIButton!
+
+    let paste = UIButton(type: .system)
     override init(frame: CGRect)
     {
         super.init(frame: frame)
@@ -44,7 +47,14 @@ class RangeSelectionOpsView: UIView {
         //http://stackoverflow.com/questions/30867325/binary-operator-cannot-be-applied-to-two-UIView.AutoresizingMask-operands
         view3.autoresizingMask = [UIView.AutoresizingMask.flexibleWidth, UIView.AutoresizingMask.flexibleHeight]
         addSubview(view3)
-        
+
+        copyandpaste.setTitle("Copy", for: .normal)
+        paste.setTitle("Paste", for: .normal)
+        paste.titleLabel?.font = copyandpaste.titleLabel?.font ?? .systemFont(ofSize: 12)
+        // bottom-right slot, beside the return button
+        paste.frame = CGRect(x: 110, y: 137, width: 75, height: 35)
+        paste.isEnabled = false
+        view3.addSubview(paste)
     }
     
     //http://stackoverflow.com/questions/34658838/instantiate-view-from-nib-throws-error

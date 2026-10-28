@@ -143,6 +143,38 @@ final class XLSVTests: XCTestCase {
         XCTAssertNil(PendingStyleEditKey(sheetIndex: 0, cellId: "B").gridKey)
     }
 
+    func testA1CellIdRoundTrip() {
+        XCTAssertEqual(a1CellId(col: 1, row: 1), "A1")
+        XCTAssertEqual(a1CellId(col: 26, row: 10), "Z10")
+        XCTAssertEqual(a1CellId(col: 27, row: 2), "AA2")
+        XCTAssertEqual(a1CellId(col: 703, row: 5), "AAA5")
+        for col in [1, 26, 27, 52, 53, 702, 703] {
+            XCTAssertEqual(parseA1CellId(a1CellId(col: col, row: 7))?.col, col)
+        }
+    }
+
+    func testPendingEditsRemapOnRowDelete() {
+        let set = PendingXlsxChangeSet()
+        set.record(sheetIndex: 1, cellId: "B2", content: "above", calculatedValue: "")
+        set.record(sheetIndex: 1, cellId: "B3", content: "deleted", calculatedValue: "")
+        set.record(sheetIndex: 1, cellId: "B5", content: "below", calculatedValue: "")
+        set.record(sheetIndex: 2, cellId: "B5", content: "other sheet", calculatedValue: "")
+        // delete row 3 (minRow 3, count 1) -- same transform rowDeleteOperation passes
+        set.remap(sheetIndex: 1) { c, r in r == 3 ? nil : (c, r > 3 ? r - 1 : r) }
+        XCTAssertEqual(set.edits[PendingXlsxEditKey(sheetIndex: 1, cellId: "B2")]?.content, "above")
+        XCTAssertEqual(set.edits[PendingXlsxEditKey(sheetIndex: 1, cellId: "B4")]?.content, "below")
+        XCTAssertNil(set.edits[PendingXlsxEditKey(sheetIndex: 1, cellId: "B5")])
+        XCTAssertEqual(set.edits[PendingXlsxEditKey(sheetIndex: 2, cellId: "B5")]?.content, "other sheet")
+        XCTAssertEqual(set.edits.count, 3)
+
+        let styles = PendingStyleChangeSet()
+        styles.record(sheetIndex: 1, cellId: "C4", italic: true)
+        // insert 2 columns at B
+        styles.remap(sheetIndex: 1) { c, r in (c >= 2 ? c + 2 : c, r) }
+        XCTAssertEqual(styles.edits[PendingStyleEditKey(sheetIndex: 1, cellId: "E4")]?.italic, true)
+        XCTAssertEqual(styles.edits.count, 1)
+    }
+
     func testStyleEditorNoOpWhenNothingChanges() throws {
         let editor = try XCTUnwrap(StyleTableEditor(stylesXML: sampleStylesXML))
         let idx = editor.styleIndex(baseXf: 1, textColorHex: nil, bgColorHex: nil, fontSize: nil)

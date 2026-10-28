@@ -322,7 +322,7 @@ class ExcelHelper{
                    perfLog("PERF readExcel2.slowFallbackParseWorksheetDone")
                    ws = FastWorksheet(
                        cells: (coreWs.data?.rows.flatMap { $0.cells } ?? []).map {
-                           FastCell(reference: $0.reference, type: $0.type?.rawValue, styleIndex: $0.styleIndex, value: $0.value, formulaValue: $0.formula?.value)
+                           FastCell(reference: $0.reference, type: $0.type?.rawValue, styleIndex: $0.styleIndex, value: $0.value, formulaValue: $0.formula?.value, inlineText: $0.inlineString?.text)
                        },
                        rowCount: coreWs.data?.rows.count ?? 0,
                        mergeCells: coreWs.mergeCells.map { FastMergeCells(items: $0.items.map { FastMergeCell(reference: $0.reference) }) },
@@ -397,7 +397,11 @@ class ExcelHelper{
                        let columnCStrings = columnCells
                        // in format internals "s" stands for "shared"
                            .filter { $0.type == "s" }
-                           .filter { $0.value != nil }
+                           // must be a usable index, not just present: temp/temp2 below
+                           // compactMap Int(value) away, so an empty <v></v> (written by
+                           // older builds for an erased cell) shifted every later string
+                           // in the column one cell up against stringLocation.
+                           .filter { $0.value.flatMap { Int($0) } != nil }
                        
                        // Rich Text
                        //
@@ -490,12 +494,13 @@ class ExcelHelper{
                    if k.count != 0 {
                        let columnCStrings = (cellsByColumn[k] ?? [])
                            .filter { $0.type != "s"  }
-                           .filter { $0.value != nil || $0.formulaValue != nil }
+                           // inline strings (openpyxl/pandas) keep their text in <is><t>, not <v>
+                           .filter { $0.value != nil || $0.formulaValue != nil || $0.inlineText != nil }
 
                        var formulaCheck = [String]()
                        for i in 0..<columnCStrings.count {
                            let formulaContent = columnCStrings[i].formulaValue
-                           let valueContentTemp = columnCStrings[i].value
+                           let valueContentTemp = columnCStrings[i].value ?? columnCStrings[i].inlineText
                            
                            if formulaContent == nil {
                                formulaCheck.append(valueContentTemp!)
@@ -1405,8 +1410,8 @@ struct FastCell {
     var value: String?
     var formulaValue: String?
     // Text of an inline string (t="inlineStr", <is><t>...</t></is>) -- what openpyxl /
-    // pandas write instead of shared strings. Only Playground's readXlsxValues reads it;
-    // readExcel2 never looks at it.
+    // pandas write instead of shared strings. Without it readExcel2 showed these cells
+    // as empty and row/col ops (which rebuild <sheetData> from tracked cells) deleted them.
     var inlineText: String? = nil
 }
 

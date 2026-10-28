@@ -42,4 +42,45 @@ final class PendingXlsxChangeSet {
     func clear() {
         edits.removeAll()
     }
+
+    // Row/col insert-delete shift every cell's address, but these edits are
+    // keyed by the old one -- re-key them with the same shift the operation
+    // applied (nil = the cell was deleted). Left alone, the reload's
+    // reapplyPendingXlsxChanges put the old value back at the old address.
+    func remap(sheetIndex: Int, _ transform: (_ col: Int, _ row: Int) -> (col: Int, row: Int)?) {
+        var remapped = edits.filter { $0.key.sheetIndex != sheetIndex }
+        for (key, edit) in edits where key.sheetIndex == sheetIndex {
+            guard let p = parseA1CellId(key.cellId), let t = transform(p.col, p.row) else { continue }
+            remapped[PendingXlsxEditKey(sheetIndex: sheetIndex, cellId: a1CellId(col: t.col, row: t.row))] = edit
+        }
+        edits = remapped
+    }
+}
+
+/// "B3" -> (col: 2, row: 3), column A = 1. nil for anything that isn't letters-then-digits.
+func parseA1CellId(_ cellId: String) -> (col: Int, row: Int)? {
+    var col = 0
+    var digits = ""
+    for ch in cellId.uppercased() {
+        if let v = ch.asciiValue, v >= 65, v <= 90, digits.isEmpty {
+            col = col * 26 + Int(v - 64)
+        } else if ch.isNumber {
+            digits.append(ch)
+        } else {
+            return nil
+        }
+    }
+    guard col > 0, let row = Int(digits) else { return nil }
+    return (col, row)
+}
+
+/// (col: 2, row: 3) -> "B3", column A = 1.
+func a1CellId(col: Int, row: Int) -> String {
+    var n = col
+    var letters = ""
+    while n > 0 {
+        letters = String(UnicodeScalar(UInt8(65 + (n - 1) % 26))) + letters
+        n = (n - 1) / 26
+    }
+    return letters + String(row)
 }

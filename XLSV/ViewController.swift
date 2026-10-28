@@ -2559,7 +2559,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     }
 
     // reload: false lets a caller that's already scheduled its own async
-    // reload+relayout (columnDeleteOperation, copyPasteSelectedCellContent --
+    // reload+relayout (columnDeleteOperation, pasteCopiedCellContent --
     // both write to disk, then re-read via loadExcelSheet on the next run
     // loop turn) skip this reloadData(). Calling it here too raced that
     // deferred reload: this one ran first, synchronously, against
@@ -3123,8 +3123,12 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         bannerview.adSize = AdSizeBanner
         bannerview.adUnitID = "ca-app-pub-5284441033171047/5452654189"
         bannerview.rootViewController = self
+        // No ad requests from Debug (Xcode) runs while testing -- the banner just
+        // stays hidden. Release/TestFlight/App Store builds load as before.
+        #if !DEBUG
         bannerview.load(Request())
-        
+        #endif
+
         Thread.sleep(forTimeInterval: 0.5)
         let pointA = CGPoint.init(x: 600, y: 600)
         myCollectionView.setContentOffset(pointA, animated: true)
@@ -3197,6 +3201,15 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     // Shows/hides unsavedDataReminder to match whether there are pending xlsx
     // edits not yet flushed to disk (see PendingXlsxChangeSet.swift). Call
     // this at every point pendingXlsxChanges is mutated (record or clear).
+    // Re-keys unsaved cell/style edits after a row/col insert-delete, using the
+    // same shift the operation applied to location (see PendingXlsxChangeSet.remap).
+    private func remapPendingEdits(_ transform: (_ col: Int, _ row: Int) -> (col: Int, row: Int)?) {
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        pendingXlsxChanges.remap(sheetIndex: appd.wsSheetIndex, transform)
+        pendingStyleChanges.remap(sheetIndex: appd.wsSheetIndex, transform)
+        updateUnsavedDataReminderVisibility()
+    }
+
     func updateUnsavedDataReminderVisibility() {
         let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
         unsavedDataReminder.isHidden = !pendingXlsxChanges.isDirty && !appd.pendingCellSizeChanges && !pendingStyleChanges.isDirty
@@ -3444,65 +3457,31 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         switch gesture.state {
         case .began:
             print("start")
+            // Rectangular (m x n) selection like other spreadsheets: the cursor
+            // cell is the fixed anchor and the finger's cell is the opposite
+            // corner. Seeded from currentindex rather than the touch-down point
+            // because the diamond handle sits on the cursor cell's corner and can
+            // geometrically resolve to a neighbour.
+            rangeOriginalColors.removeAll()
+            rangeEnd = nil
             tempRangeSelected = []
-            // The diamond handle sits at the corner of the cursor cell, so its
-            // touch-down point can resolve (via indexPathForItem below) to
-            // whichever cell it geometrically overlaps rather than the cursor
-            // cell it's actually attached to -- seeding the range with
-            // currentindex first guarantees the red cursor cell is always
-            // part of the selection, instead of being silently left out.
-            if let cursorIndex = currentindex {
-                tempRangeSelected.append(cursorIndex)
-                if let cursorCell = myCollectionView.cellForItem(at: cursorIndex) as? CustomCollectionViewCell {
-                    cursorCell.label2.backgroundColor = UIColor.systemBlue
-                }
-            }
-            let locationCG = gesture.location(in: myCollectionView)
-            if let indexPath = myCollectionView.indexPathForItem(at: locationCG),
-               let cell = myCollectionView.cellForItem(at: indexPath) as? CustomCollectionViewCell {
-                if tempRangeSelected.firstIndex(of: indexPath) == nil {
-                    tempRangeSelected.append(indexPath)
-                }
-                cell.label2.backgroundColor = UIColor.systemBlue
+            rangeAnchor = currentindex ?? myCollectionView.indexPathForItem(at: gesture.location(in: myCollectionView))
+            if let anchor = rangeAnchor {
+                updateRangeSelection(to: anchor)
             }
             break
             
         case .changed:
-            let locationCG = gesture.location(in: myCollectionView)
-            if let newIndexPath = myCollectionView.indexPathForItem(at: locationCG) {
-                // Tracked unconditionally -- indexPathForItem(at:) is pure
-                // geometry and doesn't require the cell to actually be
-                // rendered, but cellForItem(at:) does, returning nil for
-                // any index path not currently on screen (e.g. the drag
-                // outran the collection view instantiating cells for it).
-                // Gating tempRangeSelected on that too meant a cell that
-                // didn't happen to be visible at that instant silently
-                // never made it into the selection -- no blue highlight
-                // *and* missing from the eventual fill, with no error.
-                if (tempRangeSelected.firstIndex(of: newIndexPath) == nil){
-                    tempRangeSelected.append(newIndexPath)
-                }
-                if let cell2 = myCollectionView.cellForItem(at: newIndexPath) as? CustomCollectionViewCell {
-                    cell2.label2.backgroundColor = UIColor.systemBlue
-                }
+            // indexPathForItem(at:) is pure geometry, so a corner cell that isn't
+            // rendered yet (drag outran the scroll) still counts.
+            if let newIndexPath = myCollectionView.indexPathForItem(at: gesture.location(in: myCollectionView)) {
+                updateRangeSelection(to: newIndexPath)
             }
             break
             
         case .ended, .cancelled:
-            let locationCG = gesture.location(in: myCollectionView)
-            if let newIndexPath = myCollectionView.indexPathForItem(at: locationCG) {
-                // Same duplicate guard as .changed above -- without it, the
-                // final touch position (already appended by the last
-                // .changed event, since the finger hasn't moved between
-                // that and lifting) gets appended a second time, e.g.
-                // [...,[33,1],[33,1]] confirmed in an actual test log. That
-                // duplicate is exactly what fillDateInSelectedCellContent/
-                // fillFunctionInSelectedCellContent's "skip the last sorted
-                // item" logic was fragilely compensating for -- fixed at
-                // the source here instead, see the matching removal there.
-                if tempRangeSelected.firstIndex(of: newIndexPath) == nil {
-                    tempRangeSelected.append(newIndexPath)
-                }
+            if let newIndexPath = myCollectionView.indexPathForItem(at: gesture.location(in: myCollectionView)) {
+                updateRangeSelection(to: newIndexPath)
             }
             print("selected(row,col)",tempRangeSelected)
             // Restore the original background color
@@ -3626,6 +3605,57 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         }
     }
     
+    // Rectangular range selection state for handlePanGesture.
+    private var rangeAnchor: IndexPath?
+    private var rangeEnd: IndexPath?
+    private var rangeBounds: (cols: ClosedRange<Int>, rows: ClosedRange<Int>)?
+    // Each highlighted cell's own background, restored when the rectangle shrinks
+    // past it (cellForItemAt repaints everything on the next reload anyway).
+    private var rangeOriginalColors: [IndexPath: UIColor] = [:]
+
+    // Selection = every cell between rangeAnchor and `end`, anchor first (the
+    // date fill reads its start value from tempRangeSelected.first), then row by
+    // row. Row/column 0 are the headers and never part of a range.
+    private func updateRangeSelection(to end: IndexPath) {
+        guard let anchor = rangeAnchor else { return }
+        if end != rangeEnd {
+            rangeEnd = end
+            let colLo = max(1, min(anchor.item, end.item))
+            let rowLo = max(1, min(anchor.section, end.section))
+            let cols = colLo...max(colLo, anchor.item, end.item)
+            let rows = rowLo...max(rowLo, anchor.section, end.section)
+            rangeBounds = (cols, rows)
+            var cells = [anchor]
+            cells.reserveCapacity(cols.count * rows.count)
+            for row in rows {
+                for col in cols where !(col == anchor.item && row == anchor.section) {
+                    cells.append(IndexPath(item: col, section: row))
+                }
+            }
+            tempRangeSelected = cells
+        }
+        paintRangeSelection()
+    }
+
+    // Only on-screen cells need painting; checks the rectangle's bounds
+    // directly so a large selection doesn't cost a Set build per finger move.
+    private func paintRangeSelection() {
+        guard let bounds = rangeBounds else { return }
+        for ip in myCollectionView.indexPathsForVisibleItems {
+            guard let cell = myCollectionView.cellForItem(at: ip) as? CustomCollectionViewCell,
+                  let label = cell.label2 else { continue }
+            let selected = ip == rangeAnchor || (bounds.cols.contains(ip.item) && bounds.rows.contains(ip.section))
+            if selected {
+                if rangeOriginalColors[ip] == nil {
+                    rangeOriginalColors[ip] = label.backgroundColor ?? .clear
+                }
+                label.backgroundColor = UIColor.systemBlue
+            } else if let original = rangeOriginalColors.removeValue(forKey: ip) {
+                label.backgroundColor = original
+            }
+        }
+    }
+
     func isValidDate(text: String) -> Bool {
         let pattern = "^\\d{4}/\\d{2}/\\d{2}$"
         return text.range(of: pattern, options: .regularExpression) != nil
@@ -3688,7 +3718,9 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         
         rsview.deletecol.addTarget(self, action: #selector(columnDeleteOperation), for: UIControl.Event.touchUpInside)
         
-        rsview.copyandpaste.addTarget(self, action: #selector(copyPasteSelectedCellContent), for: UIControl.Event.touchUpInside)
+        rsview.copyandpaste.addTarget(self, action: #selector(copySelectedCellContent), for: UIControl.Event.touchUpInside)
+        rsview.paste.addTarget(self, action: #selector(pasteCopiedCellContent), for: UIControl.Event.touchUpInside)
+        rsview.paste.isEnabled = !rangeCopyBuffer.isEmpty
 
         rsview.return.addTarget(self, action: #selector(ViewController.backRS(_:)), for: UIControl.Event.touchUpInside)
         
@@ -3771,6 +3803,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 print("Something went wrong")
                 return
             }
+            remapPendingEdits { c, r in (c, r >= minRow ? r + numberOfRowsToInsert : r) }
             
             f_calculated.removeAll()
             f_content.removeAll()
@@ -3909,6 +3942,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 print("Something went wrong")
                 return
             }
+            remapPendingEdits { c, r in rowsToDelete.contains(r) ? nil : (c, r > minRow ? r - numberOfRowsToDelete : r) }
             
             f_calculated.removeAll()
             f_content.removeAll()
@@ -4035,6 +4069,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 print("Something went wrong")
                 return
             }
+            remapPendingEdits { c, r in (c >= minCol ? c + numberOfColsToInsert : c, r) }
             
             f_calculated.removeAll()
             f_content.removeAll()
@@ -4168,6 +4203,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 print("Something went wrong")
                 return
             }
+            remapPendingEdits { c, r in columnsToDelete.contains(c) ? nil : (c > minCol ? c - numberOfColsToDelete : c, r) }
             
             f_calculated.removeAll()
             f_content.removeAll()
@@ -4363,12 +4399,43 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         }
     }
 
-    @objc func copyPasteSelectedCellContent() {
-        if isExcel && currentindex != nil {
+    // Values copied by the range panel's Copy button, as offsets from the copied
+    // range's top-left; Paste writes them at the selected cell. Kept for the
+    // session so the same block can be pasted more than once.
+    var rangeCopyBuffer: [(colOffset: Int, rowOffset: Int, value: String)] = []
+
+    @objc func copySelectedCellContent() {
+        guard isExcel, !tempRangeSelected.isEmpty else { return }
+        // tempRangeSelected holds display sections (possibly filter-
+        // compacted) -- translate to real rows before touching
+        // content/location, which are keyed by real row.
+        let realRangeSelected = tempRangeSelected.map {
+            IndexPath(item: $0.item, section: realRow(forDisplaySection: $0.section))
+        }
+
+        //find copy origin point(left top)
+        let minCol = realRangeSelected.map { $0.item }.min() ?? 0
+        let minRow = realRangeSelected.map { $0.section }.min() ?? 0
+
+        var buffer: [(colOffset: Int, rowOffset: Int, value: String)] = []
+        for each in realRangeSelected {
+            if let idx = locationIndex(for: "\(each.item),\(each.section)") {
+                buffer.append((colOffset: each.item - minCol, rowOffset: each.section - minRow, value: content[idx]))
+            }
+        }
+        guard !buffer.isEmpty else { return }
+        rangeCopyBuffer = buffer
+        // Panel stays open: tap the destination cell, then Paste.
+        rsview?.copyandpaste.setTitle("Copied (\(buffer.count))", for: .normal)
+        rsview?.paste.isEnabled = true
+    }
+
+    @objc func pasteCopiedCellContent() {
+        if isExcel && currentindex != nil && !rangeCopyBuffer.isEmpty {
             let ecol = ExcelHelper().GetExcelColumnName(columnNumber: currentindex.item)
             let alert = UIAlertController(
-                title: "Copy & Paste Selected Cell Values",
-                message: "Do you want to paste them starting from cell " + ecol + String(realRow(forDisplaySection: currentindex.section)) + "?",
+                title: "Paste Copied Values",
+                message: "Paste \(rangeCopyBuffer.count) copied cell(s) starting from cell " + ecol + String(realRow(forDisplaySection: currentindex.section)) + "?",
                 preferredStyle: .alert
             )
             
@@ -4379,17 +4446,6 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 appd.wsSheetIndex = sheetIdx!
                 print("wsSheetIndex",appd.wsSheetIndex)
 
-
-                // tempRangeSelected holds display sections (possibly filter-
-                // compacted) -- translate to real rows before touching
-                // content/location, which are keyed by real row.
-                let realRangeSelected = self.tempRangeSelected.map {
-                    IndexPath(item: $0.item, section: self.realRow(forDisplaySection: $0.section))
-                }
-
-                //find copy origin point(left top)
-                let minCol = realRangeSelected.map { $0.item }.min() ?? 0
-                let minRow = realRangeSelected.map { $0.section }.min() ?? 0
 
                 //find paste origin point
                 let destBaseCol = self.currentindex.item
@@ -4403,17 +4459,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                     }
                 }
 
-                var copyBuffer: [(colOffset: Int, rowOffset: Int, value: String)] = []
-
-                for each in realRangeSelected {
-                    if let idx = locationIndex["\(each.item),\(each.section)"] {
-                        copyBuffer.append((
-                            colOffset: each.item - minCol,
-                            rowOffset: each.section - minRow,
-                            value: self.content[idx]
-                        ))
-                    }
-                }
+                let copyBuffer = self.rangeCopyBuffer
 
                 //start copying
                 for item in copyBuffer {
@@ -4439,6 +4485,8 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                         self.bgcolor.append(self.selectingBgColor)
                         let excelCol = ExcelHelper().GetExcelColumnName(columnNumber: destCol)
                         self.locationInExcel.append("\(excelCol)\(destRow)")
+                        self.cellStyleId.append("")
+                        self.cellFormulaXml.append("")
                     }
                 }
 
@@ -4501,6 +4549,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     }
     
     @objc func fillDateInSelectedCellContent(direction:Int ) {
+        var filledStyleIds = [String: String]()  // posKey -> cellStyleId before the fill
         guard let firstIndexPath = tempRangeSelected.first,
               let firstIdx = location.firstIndex(of: "\(firstIndexPath.item),\(firstIndexPath.section)") else { return }
         
@@ -4535,6 +4584,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             }
 
             if let j = location.firstIndex(of: posKey) {
+                if j < cellStyleId.count { filledStyleIds[posKey] = cellStyleId[j] }
                 // locationInExcel is never populated for CSV (initExcelLocation()
                 // is skipped there), so indexing/removing from it here crashed
                 // ("Index out of range") the moment location's real index
@@ -4554,6 +4604,11 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 tcolor.remove(at: j)
                 textsize.remove(at: j)
                 bgcolor.remove(at: j)
+                // Index-aligned with location; leaving these behind shifted every
+                // later cell's style (fonts/bold/colours showed up on random cells)
+                // once virtual_input re-appended the filled cells at the end.
+                if j < cellStyleId.count { cellStyleId.remove(at: j) }
+                if j < cellFormulaXml.count { cellFormulaXml.remove(at: j) }
             }
 
             if let k = f_location.firstIndex(of: posKey) {
@@ -4586,11 +4641,22 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         if !isCSV {
             calculatormode_update_main()
         }
+        // The fill removed cells and virtual_input re-appended them at the end,
+        // so the position-indexed cellBold/cellItalic/cellFontName/... arrays are
+        // stale (the next cell showed its neighbour's italic). Give each filled
+        // cell back its file style, then rebuild them all.
+        for (posKey, styleId) in filledStyleIds {
+            if let i = locationIndex(for: posKey), i < cellStyleId.count, cellStyleId[i].isEmpty {
+                cellStyleId[i] = styleId
+            }
+        }
+        resolveCellStyles()
         myCollectionView.reloadData()
         backRS2()
     }
 
     @objc func fillFunctionInSelectedCellContent(direction: Int) {
+        var filledStyleIds = [String: String]()  // posKey -> cellStyleId before the fill
         guard let firstIndexPath = tempRangeSelected.sorted(by: { $0.section == $1.section ? $0.item < $1.item : $0.section < $1.section }).first,
               let firstIdx = location.firstIndex(of: "\(firstIndexPath.item),\(firstIndexPath.section)") else { return }
         
@@ -4616,6 +4682,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             generatedFormulas.append(newFormula)
 
             if let j = location.firstIndex(of: posKey) {
+                if j < cellStyleId.count { filledStyleIds[posKey] = cellStyleId[j] }
                 // locationInExcel is never populated for CSV (initExcelLocation()
                 // is skipped there) -- removing from it here crashed ("Index out
                 // of range") the moment location's real index exceeded
@@ -4632,6 +4699,11 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 tcolor.remove(at: j)
                 textsize.remove(at: j)
                 bgcolor.remove(at: j)
+                // Index-aligned with location; leaving these behind shifted every
+                // later cell's style (fonts/bold/colours showed up on random cells)
+                // once virtual_input re-appended the filled cells at the end.
+                if j < cellStyleId.count { cellStyleId.remove(at: j) }
+                if j < cellFormulaXml.count { cellFormulaXml.remove(at: j) }
             }
             
             if let k = f_location.firstIndex(of: posKey) {
@@ -4661,6 +4733,16 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         if !isCSV {
             calculatormode_update_main()
         }
+        // The fill removed cells and virtual_input re-appended them at the end,
+        // so the position-indexed cellBold/cellItalic/cellFontName/... arrays are
+        // stale (the next cell showed its neighbour's italic). Give each filled
+        // cell back its file style, then rebuild them all.
+        for (posKey, styleId) in filledStyleIds {
+            if let i = locationIndex(for: posKey), i < cellStyleId.count, cellStyleId[i].isEmpty {
+                cellStyleId[i] = styleId
+            }
+        }
+        resolveCellStyles()
         myCollectionView.reloadData()
         backRS2()
     }
@@ -7646,6 +7728,13 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 if !isCSV {
                     if i < locationInExcel.count {
                         locationInExcel.remove(at: i)
+                    }
+                    // Index-aligned with content/location like locationInExcel;
+                    // leaving it behind shifted every later cell's formula
+                    // fragment by one, which testRangeOperationsBox (row/col
+                    // insert-delete) then wrote onto the wrong cells.
+                    if i < cellFormulaXml.count {
+                        cellFormulaXml.remove(at: i)
                     }
                     removeFormulaEntry(posKey: IPd)
                 }
