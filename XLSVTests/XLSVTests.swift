@@ -233,6 +233,65 @@ final class XLSVTests: XCTestCase {
         XCTAssertThrowsError(try calc.evaluate("abc"))
     }
 
+    // MARK: - Math functions (ASTCalculationService)
+
+    func testRootAbsAndRounding() throws {
+        let calc = ASTCalculationService()
+        XCTAssertEqual(try calc.evaluate("sqrt(16)"), 4)
+        XCTAssertEqual(try calc.evaluate("abs(-3.5)"), 3.5)
+        XCTAssertEqual(try calc.evaluate("floor(2.7)"), 2)
+        XCTAssertEqual(try calc.evaluate("ceil(2.1)"), 3)
+        XCTAssertEqual(try calc.evaluate("floor(-2.5)"), -3)
+        XCTAssertEqual(try calc.evaluate("7%3"), 1)
+    }
+
+    func testTrigonometryAndConstants() throws {
+        let calc = ASTCalculationService()
+        // Angles are radians.
+        XCTAssertEqual(try calc.evaluate("sin(pi/2)"), 1, accuracy: 1e-12)
+        XCTAssertEqual(try calc.evaluate("cos(0)"), 1, accuracy: 1e-12)
+        XCTAssertEqual(try calc.evaluate("tan(pi/4)"), 1, accuracy: 1e-12)
+        XCTAssertEqual(try calc.evaluate("sin(pi/4)^2+cos(pi/4)^2"), 1, accuracy: 1e-12)
+        XCTAssertEqual(try calc.evaluate("asin(1)"), Double.pi / 2, accuracy: 1e-12)
+        XCTAssertEqual(try calc.evaluate("acos(1)"), 0, accuracy: 1e-12)
+        XCTAssertEqual(try calc.evaluate("atan(1)*4"), Double.pi, accuracy: 1e-12)
+        XCTAssertEqual(try calc.evaluate("PI"), Double.pi)   // constants are case-insensitive
+    }
+
+    func testLogAndExp() throws {
+        let calc = ASTCalculationService()
+        // log is the natural log here -- Excel's LOG() is base 10.
+        XCTAssertEqual(try calc.evaluate("log(e)"), 1, accuracy: 1e-12)
+        XCTAssertEqual(try calc.evaluate("log10(1000)"), 3, accuracy: 1e-12)
+        XCTAssertEqual(try calc.evaluate("log2(8)"), 3, accuracy: 1e-12)
+        XCTAssertEqual(try calc.evaluate("exp(0)"), 1)
+        XCTAssertEqual(try calc.evaluate("exp(log(5))"), 5, accuracy: 1e-12)
+    }
+
+    func testMinMaxFunctions() throws {
+        let calc = ASTCalculationService()
+        XCTAssertEqual(try calc.evaluate("max(3,9,4)"), 9)
+        XCTAssertEqual(try calc.evaluate("min(3,9,4)"), 3)
+        XCTAssertEqual(try calc.evaluate("max(2,sqrt(9))*2"), 6)
+    }
+
+    func testFunctionsCombined() throws {
+        let calc = ASTCalculationService()
+        XCTAssertEqual(try calc.evaluate("sqrt(3^2+4^2)"), 5)
+        XCTAssertEqual(try calc.evaluate("(pi/2)*180/pi"), 90, accuracy: 1e-12)
+    }
+
+    func testMathFunctionErrors() {
+        let calc = ASTCalculationService()
+        XCTAssertThrowsError(try calc.evaluate("sqrt(-1)"))
+        XCTAssertThrowsError(try calc.evaluate("log(0)"))
+        XCTAssertThrowsError(try calc.evaluate("asin(2)"))
+        XCTAssertThrowsError(try calc.evaluate("5%0"))
+        XCTAssertThrowsError(try calc.evaluate("sqrt(4,9)"))     // wrong argument count
+        XCTAssertThrowsError(try calc.evaluate("foo(1)"))        // unknown function
+        XCTAssertThrowsError(try calc.evaluate("(-8)^0.5"))      // NaN result
+    }
+
     // MARK: - SUM / AVERAGE / MIN / MAX (ExcelHelper)
 
     // Calls one of ExcelHelper's range functions the way calculatormode_update_main
