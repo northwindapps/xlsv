@@ -204,4 +204,92 @@ final class XLSVTests: XCTestCase {
             // You can add more assertions based on the behavior of your method
         }
 
+    // MARK: - Basic calculation (ASTCalculationService)
+
+    func testBasicArithmetic() throws {
+        let calc = ASTCalculationService()
+        XCTAssertEqual(try calc.evaluate("1+2"), 3)
+        XCTAssertEqual(try calc.evaluate("10/4"), 2.5)
+        XCTAssertEqual(try calc.evaluate("2^3"), 8)
+        XCTAssertEqual(try calc.evaluate("-5+2"), -3)
+    }
+
+    func testOperatorPrecedence() throws {
+        let calc = ASTCalculationService()
+        XCTAssertEqual(try calc.evaluate("2+3*4"), 14)
+        XCTAssertEqual(try calc.evaluate("(2+3)*4"), 20)
+    }
+
+    func testDecimalResult() throws {
+        let calc = ASTCalculationService()
+        // Use accuracy for decimals -- 0.1+0.2 is 0.30000000000000004 in Double.
+        XCTAssertEqual(try calc.evaluate("0.1+0.2"), 0.3, accuracy: 1e-9)
+    }
+
+    func testInvalidInputThrows() {
+        let calc = ASTCalculationService()
+        XCTAssertThrowsError(try calc.evaluate("1/0"))
+        XCTAssertThrowsError(try calc.evaluate("2+"))
+        XCTAssertThrowsError(try calc.evaluate("abc"))
+    }
+
+    // MARK: - SUM / AVERAGE / MIN / MAX (ExcelHelper)
+
+    // Calls one of ExcelHelper's range functions the way calculatormode_update_main
+    // does, with only literal cells. `cells` maps an A1 ref to its value; the
+    // formula sits in E1 (well outside the B column) unless `cursor` says otherwise.
+    private func rangeResult(_ formula: String, _ cells: [String: String], cursor: String = "5,1") -> String {
+        let helper = ExcelHelper()
+        var ll: [String] = [], lle: [String] = [], lr: [String] = []
+        for (ref, value) in cells.sorted(by: { $0.key < $1.key }) {
+            let letters = helper.alphabetOnlyString(text: ref)
+            let col = helper.columnToInt(letters)!
+            ll.append("\(col),\(helper.numberOnlyString(text: ref))")
+            lle.append(ref)
+            lr.append(value)
+        }
+        let call: (String, String, [String], [String], [String], [String], [String], [String], [String], [String]) -> String
+        switch true {
+        case formula.hasPrefix("=SUM("): call = helper.excel_sum
+        case formula.hasPrefix("=AVERAGE("): call = helper.excel_average
+        case formula.hasPrefix("=MIN("): call = helper.excel_min
+        default: call = helper.excel_max
+        }
+        return call(formula, cursor, [], [], [], [], lr, ll, lle, lr)
+    }
+
+    private let columnB = ["B1": "4", "B2": "1", "B3": "7", "B4": "2.5"]
+
+    func testExcelSum() {
+        XCTAssertEqual(rangeResult("=SUM(B1:B4)", columnB), "14.5")
+        XCTAssertEqual(rangeResult("=SUM(B2:B3)", columnB), "8")
+    }
+
+    func testExcelAverage() {
+        XCTAssertEqual(rangeResult("=AVERAGE(B1:B4)", columnB), "3.625")
+    }
+
+    func testExcelMinMax() {
+        XCTAssertEqual(rangeResult("=MIN(B1:B4)", columnB), "1.0")
+        XCTAssertEqual(rangeResult("=MAX(B1:B4)", columnB), "7.0")
+    }
+
+    func testExcelRangeIgnoresCellsOutsideRange() {
+        var cells = columnB
+        cells["C1"] = "100"   // next column
+        cells["B9"] = "100"   // below the range
+        XCTAssertEqual(rangeResult("=SUM(B1:B4)", cells), "14.5")
+    }
+
+    func testExcelRangeErrors() {
+        // Formula cell inside its own range (circular).
+        XCTAssertEqual(rangeResult("=SUM(B1:B4)", columnB, cursor: "2,2"), "error")
+        // Range written backwards.
+        XCTAssertEqual(rangeResult("=SUM(B4:B1)", columnB), "error")
+        // Current behaviour, unlike Excel: a text cell or an empty range is an
+        // error rather than being skipped / giving 0.
+        XCTAssertEqual(rangeResult("=SUM(B1:B4)", ["B1": "4", "B2": "apple"]), "error")
+        XCTAssertEqual(rangeResult("=SUM(B1:B4)", [:]), "error")
+    }
+
 }
