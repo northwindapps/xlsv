@@ -24,6 +24,10 @@ class Service {
     var formulaContens:[String]
     
     var siElementCount: Int = 0
+    // Set by a successful flushPendingEditsToXlsx: the new `s=` (xf index) each
+    // restyled cell was written with, per sheet -- only sheets whose XML was
+    // actually written. Callers copy these into their in-memory cellStyleId.
+    var lastStyleOverrides: [Int: [String: Int]] = [:]
 
     init(imp_sheetNumber:Int,imp_stringContents:[String],imp_locations:[String],imp_idx:[Int],imp_fileName:String,imp_formula:[String]) {
         
@@ -3015,6 +3019,7 @@ class Service {
             // re-read on the next load. Produces styleOverridesBySheet -- the new
             // `s=` each affected cell should carry, applied in the per-sheet loop.
             var styleOverridesBySheet: [Int: [String: Int]] = [:]
+            var writtenStyleOverrides: [Int: [String: Int]] = [:]
             if !styleChanges.isEmpty,
                let stylesStr = try? String(contentsOf: styleXMLURL),
                let editor = StyleTableEditor(stylesXML: stylesStr) {
@@ -3037,6 +3042,11 @@ class Service {
                     let rewritten = editor.serializedXML()
                     if XMLValidator().validateXML(xmlString: rewritten) {
                         try rewritten.write(to: styleXMLURL, atomically: true, encoding: .utf8)
+                        // testExtractStyle above loaded appd's style tables before
+                        // these new <font>/<fill>/<xf> entries existed -- reload so
+                        // the new indices resolve in the grid right away. Its own
+                        // fix-ups are already in the file, so this pass changes nothing.
+                        _ = testExtractStyle(url: styleXMLURL)
                     } else {
                         print("flushPendingEditsToXlsx: StyleTableEditor output failed validation, dropping style changes")
                         styleOverridesBySheet.removeAll()
@@ -3121,6 +3131,9 @@ class Service {
                     continue
                 }
                 try xmlString.write(to: worksheetXMLURL, atomically: true, encoding: .utf8)
+                if !sheetStyleOverrides.isEmpty {
+                    writtenStyleOverrides[sheetIndex] = sheetStyleOverrides
+                }
             }
 
             // One write for sharedStrings.xml regardless of how many new strings
@@ -3154,6 +3167,7 @@ class Service {
                 try? FileManager.default.removeItem(at: fileURL)
             }
 
+            lastStyleOverrides = writtenStyleOverrides
             return true
         } catch {
             print("flushPendingEditsToXlsx failed: \(error)")

@@ -2135,10 +2135,38 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         if ok {
             pendingXlsxChanges.clear()
             pendingStyleChanges.clear()
+            applyFlushedStyleIds(serviceInstance.lastStyleOverrides)
             appd.pendingCellSizeChanges = false
             updateUnsavedDataReminderVisibility()
         }
         return ok
+    }
+
+    // A flush writes every restyled cell into the file with a new xf index and
+    // then clears pendingStyleChanges. Point the in-memory cellStyleId -- and
+    // the base-xf lookup the next flush starts from -- at those same indices,
+    // or the next resolveCellStyles() rebuilds the cells from their old xf and
+    // the new formatting looks like it reverted.
+    private func applyFlushedStyleIds(_ overrides: [Int: [String: Int]]) {
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        guard let cells = overrides[appd.wsSheetIndex], !cells.isEmpty else { return }
+        var baseIndex: [String: Int] = [:]
+        for (k, ref) in appd.excelStyleLocationAlphabet.enumerated() where baseIndex[ref] == nil {
+            baseIndex[ref] = k
+        }
+        for (cellId, xf) in cells {
+            if let k = baseIndex[cellId], k < appd.excelStyleIdx.count {
+                appd.excelStyleIdx[k] = xf
+            } else {
+                appd.excelStyleLocationAlphabet.append(cellId)
+                appd.excelStyleIdx.append(xf)
+            }
+            if let gridKey = PendingStyleEditKey(sheetIndex: appd.wsSheetIndex, cellId: cellId).gridKey,
+               let i = locationIndex(for: gridKey), i < cellStyleId.count {
+                cellStyleId[i] = String(xf)
+            }
+        }
+        resolveCellStyles()
     }
 
     // Single entry point for the post-cell-edit refresh. Both call sites
@@ -3130,7 +3158,11 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         bannerview.adUnitID = "ca-app-pub-5284441033171047/5452654189"
         #endif
         bannerview.rootViewController = self
-        bannerview.load(Request())
+        // Launching with -noAds (e.g. for App Store screenshots) skips the
+        // request, so the banner stays hidden.
+        if !ProcessInfo.processInfo.arguments.contains("-noAds") {
+            bannerview.load(Request())
+        }
 
         Thread.sleep(forTimeInterval: 0.5)
         let pointA = CGPoint.init(x: 600, y: 600)
