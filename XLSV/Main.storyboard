@@ -1073,7 +1073,6 @@ Copyright 2019 Yujin Yano . All rights reserved.</string>
                             <constraint firstItem="Xwy-HS-Pqy" firstAttribute="leading" secondItem="L2t-kn-Opy" secondAttribute="leading" id="496-mC-FPr"/>
                             <constraint firstItem="sg7-sb-JzE" firstAttribute="top" secondItem="984-Ow-EOt" secondAttribute="bottom" constant="20" id="5ie-fM-UEd"/>
                             <constraint firstItem="sg7-sb-JzE" firstAttribute="leading" secondItem="7Ro-Op-TAH" secondAttribute="leading" id="BOS-yW-IWy"/>
-                            <constraint firstAttribute="trailingMargin" secondItem="L2t-kn-Opy" secondAttribute="trailing" constant="74" id="CSv-wA-3OD"/>
                             <constraint firstItem="vb8-cU-Tfn" firstAttribute="centerY" secondItem="ePY-h6-KpQ" secondAttribute="centerY" id="E69-xn-aP7"/>
                             <constraint firstItem="sg7-sb-JzE" firstAttribute="leading" secondItem="3kp-gQ-cq7" secondAttribute="leading" id="F5c-C2-WRN"/>
                             <constraint firstItem="P3r-BT-j1N" firstAttribute="top" secondItem="Xwy-HS-Pqy" secondAttribute="bottom" constant="42.333333333333371" id="FU2-bi-ZI3"/>
