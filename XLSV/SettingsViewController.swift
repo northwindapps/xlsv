@@ -26,7 +26,7 @@ class SettingsViewController: UIViewController,UITextFieldDelegate {
     private func setUpFullFormulaRecalcToggle() {
         let appd = UIApplication.shared.delegate as! AppDelegate
 
-        fullFormulaRecalcLabel.text = "Full Formula Recalc"
+        fullFormulaRecalcLabel.text = PanelStrings.fullFormulaRecalc
         fullFormulaRecalcLabel.font = UIFont.systemFont(ofSize: 15)
         fullFormulaRecalcLabel.translatesAutoresizingMaskIntoConstraints = false
 

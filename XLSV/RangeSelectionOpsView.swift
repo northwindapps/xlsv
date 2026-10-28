@@ -48,8 +48,8 @@ class RangeSelectionOpsView: UIView {
         view3.autoresizingMask = [UIView.AutoresizingMask.flexibleWidth, UIView.AutoresizingMask.flexibleHeight]
         addSubview(view3)
 
-        copyandpaste.setTitle("Copy", for: .normal)
-        paste.setTitle("Paste", for: .normal)
+        copyandpaste.setTitle(PanelStrings.copy, for: .normal)
+        paste.setTitle(PanelStrings.paste, for: .normal)
         paste.titleLabel?.font = copyandpaste.titleLabel?.font ?? .systemFont(ofSize: 12)
         // bottom-right slot, beside the return button
         paste.frame = CGRect(x: 110, y: 137, width: 75, height: 35)

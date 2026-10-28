@@ -74,7 +74,10 @@ class formatview: UIView {
         
         
         addSubview(view)
-        
+
+        normalBoldItalicselector.setTitle(PanelStrings.normal, forSegmentAt: 0)
+        normalBoldItalicselector.setTitle(PanelStrings.bold, forSegmentAt: 1)
+        normalBoldItalicselector.setTitle(PanelStrings.italic, forSegmentAt: 2)
     }
     
     @objc func detectPan(_ recognizer:UIPanGestureRecognizer) {
@@ -235,5 +238,380 @@ enum PanelStrings {
               "fr": "Par défaut", "de": "Standard", "es": "Predeterminada",
               "it": "Predefinito", "ru": "По умолчанию", "sv": "Standard",
               "da": "Standard", "ar": "افتراضي"], en: "Default")
+    }
+
+    // Format panel's normal/bold/italic segments.
+    static var normal: String {
+        pick(["ja": "標準", "zh": "常规", "zh-Hant": "標準",
+              "fr": "Normal", "de": "Normal", "es": "Normal",
+              "it": "Normale", "ru": "Обычный", "sv": "Normal",
+              "da": "Normal", "ar": "عادي"], en: "Normal")
+    }
+
+    static var bold: String {
+        pick(["ja": "太字", "zh": "粗体", "zh-Hant": "粗體",
+              "fr": "Gras", "de": "Fett", "es": "Negrita",
+              "it": "Grassetto", "ru": "Жирный", "sv": "Fet",
+              "da": "Fed", "ar": "غامق"], en: "Bold")
+    }
+
+    static var italic: String {
+        pick(["ja": "斜体", "zh": "斜体", "zh-Hant": "斜體",
+              "fr": "Italique", "de": "Kursiv", "es": "Cursiva",
+              "it": "Corsivo", "ru": "Курсив", "sv": "Kursiv",
+              "da": "Kursiv", "ar": "مائل"], en: "Italic")
+    }
+
+    // Cell-size patch panel's slider labels ("Width: 120").
+    static var width: String {
+        pick(["ja": "幅", "zh": "宽度", "zh-Hant": "寬度",
+              "fr": "Largeur", "de": "Breite", "es": "Ancho",
+              "it": "Larghezza", "ru": "Ширина", "sv": "Bredd",
+              "da": "Bredde", "ar": "العرض"], en: "Width")
+    }
+
+    static var height: String {
+        pick(["ja": "高さ", "zh": "高度", "zh-Hant": "高度",
+              "fr": "Hauteur", "de": "Höhe", "es": "Alto",
+              "it": "Altezza", "ru": "Высота", "sv": "Höjd",
+              "da": "Højde", "ar": "الارتفاع"], en: "Height")
+    }
+
+    // Range panel's Copy / Paste buttons and paste confirmation.
+    static var copy: String {
+        pick(["ja": "コピー", "zh": "复制", "zh-Hant": "複製",
+              "fr": "Copier", "de": "Kopieren", "es": "Copiar",
+              "it": "Copia", "ru": "Копировать", "sv": "Kopiera",
+              "da": "Kopiér", "ar": "نسخ"], en: "Copy")
+    }
+
+    static var paste: String {
+        pick(["ja": "貼り付け", "zh": "粘贴", "zh-Hant": "貼上",
+              "fr": "Coller", "de": "Einfügen", "es": "Pegar",
+              "it": "Incolla", "ru": "Вставить", "sv": "Klistra in",
+              "da": "Indsæt", "ar": "لصق"], en: "Paste")
+    }
+
+    static func copied(_ count: Int) -> String {
+        pick(["ja": "コピー済み (\(count))", "zh": "已复制 (\(count))", "zh-Hant": "已複製 (\(count))",
+              "fr": "Copié (\(count))", "de": "Kopiert (\(count))", "es": "Copiado (\(count))",
+              "it": "Copiato (\(count))", "ru": "Скопировано (\(count))", "sv": "Kopierat (\(count))",
+              "da": "Kopieret (\(count))", "ar": "تم النسخ (\(count))"], en: "Copied (\(count))")
+    }
+
+    static var pasteCopiedValues: String {
+        pick(["ja": "コピーした値を貼り付け", "zh": "粘贴已复制的值", "zh-Hant": "貼上已複製的值",
+              "fr": "Coller les valeurs copiées", "de": "Kopierte Werte einfügen", "es": "Pegar valores copiados",
+              "it": "Incolla valori copiati", "ru": "Вставить скопированные значения", "sv": "Klistra in kopierade värden",
+              "da": "Indsæt kopierede værdier", "ar": "لصق القيم المنسوخة"], en: "Paste Copied Values")
+    }
+
+    static func pasteConfirm(count: Int, cell: String) -> String {
+        pick(["ja": "コピーした\(count)個のセルをセル\(cell)から貼り付けますか？",
+              "zh": "从单元格\(cell)开始粘贴\(count)个已复制的单元格？",
+              "zh-Hant": "從儲存格\(cell)開始貼上\(count)個已複製的儲存格？",
+              "fr": "Coller \(count) cellule(s) copiée(s) à partir de la cellule \(cell) ?",
+              "de": "\(count) kopierte Zelle(n) ab Zelle \(cell) einfügen?",
+              "es": "¿Pegar \(count) celda(s) copiada(s) a partir de la celda \(cell)?",
+              "it": "Incollare \(count) celle copiate a partire dalla cella \(cell)?",
+              "ru": "Вставить скопированные ячейки (\(count)), начиная с ячейки \(cell)?",
+              "sv": "Klistra in \(count) kopierade cell(er) från cell \(cell)?",
+              "da": "Indsæt \(count) kopierede celle(r) fra celle \(cell)?",
+              "ar": "لصق \(count) خلية منسوخة بدءًا من الخلية \(cell)؟"],
+             en: "Paste \(count) copied cell(s) starting from cell \(cell)?")
+    }
+
+    static var yes: String {
+        pick(["ja": "はい", "zh": "是", "zh-Hant": "是",
+              "fr": "Oui", "de": "Ja", "es": "Sí",
+              "it": "Sì", "ru": "Да", "sv": "Ja",
+              "da": "Ja", "ar": "نعم"], en: "Yes")
+    }
+
+    static var no: String {
+        pick(["ja": "いいえ", "zh": "否", "zh-Hant": "否",
+              "fr": "Non", "de": "Nein", "es": "No",
+              "it": "No", "ru": "Нет", "sv": "Nej",
+              "da": "Nej", "ar": "لا"], en: "No")
+    }
+
+    static var cancel: String {
+        pick(["ja": "キャンセル", "zh": "取消", "zh-Hant": "取消",
+              "fr": "Annuler", "de": "Abbrechen", "es": "Cancelar",
+              "it": "Annulla", "ru": "Отмена", "sv": "Avbryt",
+              "da": "Annuller", "ar": "إلغاء"], en: "Cancel")
+    }
+
+    static var save: String {
+        pick(["ja": "保存", "zh": "保存", "zh-Hant": "儲存",
+              "fr": "Enregistrer", "de": "Sichern", "es": "Guardar",
+              "it": "Salva", "ru": "Сохранить", "sv": "Spara",
+              "da": "Gem", "ar": "حفظ"], en: "Save")
+    }
+
+    static var error: String {
+        pick(["ja": "エラー", "zh": "错误", "zh-Hant": "錯誤",
+              "fr": "Erreur", "de": "Fehler", "es": "Error",
+              "it": "Errore", "ru": "Ошибка", "sv": "Fel",
+              "da": "Fejl", "ar": "خطأ"], en: "ERROR")
+    }
+
+    static var selectCellFirst: String {
+        pick(["ja": "先にセルを選択してください。", "zh": "请先选择一个单元格。", "zh-Hant": "請先選擇一個儲存格。",
+              "fr": "Sélectionnez d’abord une cellule.", "de": "Wählen Sie zuerst eine Zelle aus.", "es": "Seleccione primero una celda.",
+              "it": "Seleziona prima una cella.", "ru": "Сначала выберите ячейку.", "sv": "Välj en cell först.",
+              "da": "Vælg først en celle.", "ar": "حدد خلية أولاً."], en: "Select a cell first.")
+    }
+
+    static var alert: String {
+        pick(["ja": "確認", "zh": "提示", "zh-Hant": "提示",
+              "fr": "Attention", "de": "Hinweis", "es": "Aviso",
+              "it": "Avviso", "ru": "Внимание", "sv": "Obs!",
+              "da": "Bemærk", "ar": "تنبيه"], en: "Alert")
+    }
+
+    // Daily-backup prompt when there are unsaved edits.
+    static var unsavedChanges: String {
+        pick(["ja": "未保存の変更", "zh": "未保存的更改", "zh-Hant": "未儲存的變更",
+              "fr": "Modifications non enregistrées", "de": "Nicht gesicherte Änderungen", "es": "Cambios sin guardar",
+              "it": "Modifiche non salvate", "ru": "Несохранённые изменения", "sv": "Osparade ändringar",
+              "da": "Ikke-gemte ændringer", "ar": "تغييرات غير محفوظة"], en: "Unsaved Changes")
+    }
+
+    static var saveBeforeBackup: String {
+        pick(["ja": "未保存の変更があります。今日のバックアップの前に保存しますか？",
+              "zh": "您有未保存的更改。要在今天备份之前保存吗？",
+              "zh-Hant": "您有未儲存的變更。要在今天備份之前儲存嗎？",
+              "fr": "Vous avez des modifications non enregistrées. Les enregistrer avant la sauvegarde du jour ?",
+              "de": "Es gibt nicht gesicherte Änderungen. Vor der heutigen Sicherung speichern?",
+              "es": "Tiene cambios sin guardar. ¿Guardarlos antes de la copia de seguridad de hoy?",
+              "it": "Ci sono modifiche non salvate. Salvarle prima del backup di oggi?",
+              "ru": "Есть несохранённые изменения. Сохранить их перед сегодняшней резервной копией?",
+              "sv": "Du har osparade ändringar. Spara dem före dagens säkerhetskopia?",
+              "da": "Du har ikke-gemte ændringer. Gem dem før dagens sikkerhedskopi?",
+              "ar": "لديك تغييرات غير محفوظة. هل تريد حفظها قبل النسخ الاحتياطي اليوم؟"],
+             en: "You have unsaved changes. Save them now before today's backup?")
+    }
+
+    static var saveNow: String {
+        pick(["ja": "今すぐ保存", "zh": "立即保存", "zh-Hant": "立即儲存",
+              "fr": "Enregistrer", "de": "Jetzt sichern", "es": "Guardar ahora",
+              "it": "Salva ora", "ru": "Сохранить", "sv": "Spara nu",
+              "da": "Gem nu", "ar": "احفظ الآن"], en: "Save now")
+    }
+
+    static var notNow: String {
+        pick(["ja": "後で", "zh": "以后再说", "zh-Hant": "稍後",
+              "fr": "Plus tard", "de": "Später", "es": "Ahora no",
+              "it": "Non ora", "ru": "Не сейчас", "sv": "Inte nu",
+              "da": "Ikke nu", "ar": "ليس الآن"], en: "Not now")
+    }
+
+    // Shown when a cell write fails.
+    static var somethingWentWrong: String {
+        pick(["ja": "問題が発生しました", "zh": "出现问题", "zh-Hant": "發生問題",
+              "fr": "Un problème est survenu", "de": "Etwas ist schiefgelaufen", "es": "Algo salió mal",
+              "it": "Si è verificato un problema", "ru": "Что-то пошло не так", "sv": "Något gick fel",
+              "da": "Noget gik galt", "ar": "حدث خطأ ما"], en: "Something went wrong")
+    }
+
+    static var recommendBackups: String {
+        pick(["ja": "バックアップからの読み込みをおすすめします。", "zh": "建议从备份中加载。", "zh-Hant": "建議從備份載入。",
+              "fr": "Nous vous conseillons de charger une sauvegarde.", "de": "Wir empfehlen, eine Sicherung zu laden.", "es": "Le recomendamos cargar una copia de seguridad.",
+              "it": "Consigliamo di caricare un backup.", "ru": "Рекомендуем загрузить резервную копию.", "sv": "Vi rekommenderar att läsa in en säkerhetskopia.",
+              "da": "Vi anbefaler at indlæse en sikkerhedskopi.", "ar": "نوصي بالتحميل من النسخ الاحتياطية."], en: "We recommend loading from backups.")
+    }
+
+    static var loadFromBackups: String {
+        pick(["ja": "バックアップから読み込む", "zh": "从备份加载", "zh-Hant": "從備份載入",
+              "fr": "Charger une sauvegarde", "de": "Sicherung laden", "es": "Cargar copia de seguridad",
+              "it": "Carica da backup", "ru": "Загрузить из резервной копии", "sv": "Läs in säkerhetskopia",
+              "da": "Indlæs sikkerhedskopi", "ar": "التحميل من النسخ الاحتياطية"], en: "Load from Backups")
+    }
+
+    // Sheet add / delete / rename.
+    static var sheetName: String {
+        pick(["ja": "シート名", "zh": "工作表名称", "zh-Hant": "工作表名稱",
+              "fr": "Nom de la feuille", "de": "Blattname", "es": "Nombre de la hoja",
+              "it": "Nome del foglio", "ru": "Имя листа", "sv": "Bladnamn",
+              "da": "Arknavn", "ar": "اسم الورقة"], en: "SHEET NAME")
+    }
+
+    static var newSheetName: String {
+        pick(["ja": "新しいシート名", "zh": "新工作表名称", "zh-Hant": "新工作表名稱",
+              "fr": "Nouveau nom de feuille", "de": "Neuer Blattname", "es": "Nuevo nombre de hoja",
+              "it": "Nuovo nome del foglio", "ru": "Новое имя листа", "sv": "Nytt bladnamn",
+              "da": "Nyt arknavn", "ar": "اسم الورقة الجديد"], en: "NEW SHEET NAME")
+    }
+
+    static var setSheetName: String {
+        pick(["ja": "シート名を入力してください。", "zh": "请输入工作表名称。", "zh-Hant": "請輸入工作表名稱。",
+              "fr": "Saisissez un nom de feuille.", "de": "Geben Sie einen Blattnamen ein.", "es": "Introduzca un nombre de hoja.",
+              "it": "Inserisci un nome per il foglio.", "ru": "Введите имя листа.", "sv": "Ange ett bladnamn.",
+              "da": "Angiv et arknavn.", "ar": "أدخل اسم الورقة."], en: "Set a sheet name.")
+    }
+
+    static var setNewSheetName: String {
+        pick(["ja": "新しいシート名を入力してください。", "zh": "请输入新的工作表名称。", "zh-Hant": "請輸入新的工作表名稱。",
+              "fr": "Saisissez un nouveau nom de feuille.", "de": "Geben Sie einen neuen Blattnamen ein.", "es": "Introduzca un nuevo nombre de hoja.",
+              "it": "Inserisci un nuovo nome per il foglio.", "ru": "Введите новое имя листа.", "sv": "Ange ett nytt bladnamn.",
+              "da": "Angiv et nyt arknavn.", "ar": "أدخل اسمًا جديدًا للورقة."], en: "Set a new sheet name.")
+    }
+
+    static var needOneSheet: String {
+        pick(["ja": "ブックには少なくとも1つのシートが必要です。", "zh": "工作簿至少需要一个工作表。", "zh-Hant": "活頁簿至少需要一個工作表。",
+              "fr": "Le classeur doit contenir au moins une feuille.", "de": "Die Mappe braucht mindestens ein Blatt.", "es": "El libro necesita al menos una hoja.",
+              "it": "La cartella deve avere almeno un foglio.", "ru": "В книге должен быть хотя бы один лист.", "sv": "Arbetsboken måste ha minst ett blad.",
+              "da": "Projektmappen skal have mindst ét ark.", "ar": "يجب أن يحتوي المصنف على ورقة واحدة على الأقل."], en: "The book needs at least one sheet.")
+    }
+
+    static var duplicateSheetName: String {
+        pick(["ja": "同じ名前のシートがあります", "zh": "工作表名称重复", "zh-Hant": "工作表名稱重複",
+              "fr": "Ce nom de feuille existe déjà", "de": "Blattname bereits vorhanden", "es": "Nombre de hoja duplicado",
+              "it": "Nome del foglio duplicato", "ru": "Лист с таким именем уже есть", "sv": "Bladnamnet finns redan",
+              "da": "Arknavnet findes allerede", "ar": "اسم الورقة مكرر"], en: "Duplication in sheet names")
+    }
+
+    // Export.
+    static var exportFile: String {
+        pick(["ja": "ファイルを書き出す", "zh": "导出文件", "zh-Hant": "匯出檔案",
+              "fr": "Exporter le fichier", "de": "Datei exportieren", "es": "Exportar archivo",
+              "it": "Esporta file", "ru": "Экспорт файла", "sv": "Exportera fil",
+              "da": "Eksportér fil", "ar": "تصدير الملف"], en: "Export File")
+    }
+
+    static var nameXlsxFile: String {
+        pick(["ja": "xlsxファイルの名前を入力してください", "zh": "请为xlsx文件命名", "zh-Hant": "請為xlsx檔案命名",
+              "fr": "Nommez le fichier xlsx", "de": "Name der xlsx-Datei", "es": "Asigne un nombre al archivo xlsx",
+              "it": "Assegna un nome al file xlsx", "ru": "Введите имя файла xlsx", "sv": "Namnge xlsx-filen",
+              "da": "Navngiv xlsx-filen", "ar": "سمِّ ملف xlsx"], en: "Name the xlsx file")
+    }
+
+    static var exportViaFiles: String {
+        pick(["ja": "「ファイル」に書き出す", "zh": "通过“文件”导出", "zh-Hant": "透過「檔案」匯出",
+              "fr": "Exporter vers Fichiers", "de": "In „Dateien“ exportieren", "es": "Exportar a Archivos",
+              "it": "Esporta in File", "ru": "Экспорт в «Файлы»", "sv": "Exportera till Filer",
+              "da": "Eksportér til Filer", "ar": "التصدير عبر الملفات"], en: "Export via Files")
+    }
+
+    static var sendViaEmail: String {
+        pick(["ja": "メールで送信", "zh": "通过邮件发送", "zh-Hant": "透過郵件傳送",
+              "fr": "Envoyer par e-mail", "de": "Per E-Mail senden", "es": "Enviar por correo",
+              "it": "Invia per e-mail", "ru": "Отправить по почте", "sv": "Skicka via e-post",
+              "da": "Send via e-mail", "ar": "الإرسال عبر البريد"], en: "Send via Email")
+    }
+
+    static var exportFailed: String {
+        pick(["ja": "書き出しに失敗しました", "zh": "导出失败", "zh-Hant": "匯出失敗",
+              "fr": "Échec de l’exportation", "de": "Export fehlgeschlagen", "es": "Error al exportar",
+              "it": "Esportazione non riuscita", "ru": "Ошибка экспорта", "sv": "Exporten misslyckades",
+              "da": "Eksport mislykkedes", "ar": "فشل التصدير"], en: "Export Failed")
+    }
+
+    static var exportFailedMessage: String {
+        pick(["ja": "ファイルの準備中に問題が発生しました。", "zh": "准备文件时出现问题。", "zh-Hant": "準備檔案時發生問題。",
+              "fr": "Un problème est survenu lors de la préparation du fichier.", "de": "Beim Vorbereiten der Datei ist ein Fehler aufgetreten.", "es": "Algo salió mal al preparar el archivo.",
+              "it": "Si è verificato un problema durante la preparazione del file.", "ru": "Не удалось подготовить файл.", "sv": "Något gick fel när filen förbereddes.",
+              "da": "Noget gik galt under klargøringen af filen.", "ar": "حدث خطأ أثناء تجهيز الملف."], en: "Something went wrong while preparing the file.")
+    }
+
+    static var exportComplete: String {
+        pick(["ja": "書き出し完了", "zh": "导出完成", "zh-Hant": "匯出完成",
+              "fr": "Exportation terminée", "de": "Export abgeschlossen", "es": "Exportación completada",
+              "it": "Esportazione completata", "ru": "Экспорт завершён", "sv": "Exporten är klar",
+              "da": "Eksport fuldført", "ar": "اكتمل التصدير"], en: "Export Complete")
+    }
+
+    static var fileSaved: String {
+        pick(["ja": "ファイルを保存しました。", "zh": "文件已保存。", "zh-Hant": "檔案已儲存。",
+              "fr": "Votre fichier a été enregistré.", "de": "Die Datei wurde gesichert.", "es": "El archivo se ha guardado.",
+              "it": "Il file è stato salvato.", "ru": "Файл сохранён.", "sv": "Filen har sparats.",
+              "da": "Filen er gemt.", "ar": "تم حفظ الملف."], en: "Your file has been saved.")
+    }
+
+    static var mailNotAvailable: String {
+        pick(["ja": "メールを利用できません", "zh": "邮件不可用", "zh-Hant": "無法使用郵件",
+              "fr": "Mail indisponible", "de": "Mail nicht verfügbar", "es": "Correo no disponible",
+              "it": "Mail non disponibile", "ru": "Почта недоступна", "sv": "E-post är inte tillgänglig",
+              "da": "Mail er ikke tilgængelig", "ar": "البريد غير متاح"], en: "Mail Not Available")
+    }
+
+    static var mailNotConfigured: String {
+        pick(["ja": "このデバイスはメール送信の設定がされていません。", "zh": "此设备未设置邮件发送。", "zh-Hant": "此裝置未設定郵件傳送。",
+              "fr": "Cet appareil n’est pas configuré pour envoyer des e-mails.", "de": "Auf diesem Gerät ist kein E-Mail-Versand eingerichtet.", "es": "Este dispositivo no está configurado para enviar correo.",
+              "it": "Questo dispositivo non è configurato per inviare e-mail.", "ru": "На этом устройстве не настроена отправка почты.", "sv": "Den här enheten är inte inställd för att skicka e-post.",
+              "da": "Denne enhed er ikke sat op til at sende mail.", "ar": "هذا الجهاز غير مهيأ لإرسال البريد."], en: "This device isn't configured to send mail.")
+    }
+
+    // Save backup.
+    static var saveBackup: String {
+        pick(["ja": "バックアップを保存", "zh": "保存备份", "zh-Hant": "儲存備份",
+              "fr": "Enregistrer une sauvegarde", "de": "Sicherung speichern", "es": "Guardar copia de seguridad",
+              "it": "Salva backup", "ru": "Сохранить копию", "sv": "Spara säkerhetskopia",
+              "da": "Gem sikkerhedskopi", "ar": "حفظ نسخة احتياطية"], en: "Save Backup")
+    }
+
+    static var enterFileName: String {
+        pick(["ja": "ファイル名を入力してください", "zh": "请输入文件名", "zh-Hant": "請輸入檔案名稱",
+              "fr": "Saisissez un nom de fichier", "de": "Dateinamen eingeben", "es": "Introduzca un nombre de archivo",
+              "it": "Inserisci un nome file", "ru": "Введите имя файла", "sv": "Ange ett filnamn",
+              "da": "Angiv et filnavn", "ar": "أدخل اسم الملف"], en: "Enter a file name")
+    }
+
+    static var fileNameExample: String {
+        pick(["ja": "例: backup.xlsx", "zh": "例如 backup.xlsx", "zh-Hant": "例如 backup.xlsx",
+              "fr": "ex. backup.xlsx", "de": "z.B. backup.xlsx", "es": "ej. backup.xlsx",
+              "it": "es. backup.xlsx", "ru": "напр. backup.xlsx", "sv": "t.ex. backup.xlsx",
+              "da": "f.eks. backup.xlsx", "ar": "مثال: backup.xlsx"], en: "e.g. backup.xlsx")
+    }
+
+    static var invalidName: String {
+        pick(["ja": "無効な名前", "zh": "名称无效", "zh-Hant": "名稱無效",
+              "fr": "Nom non valide", "de": "Ungültiger Name", "es": "Nombre no válido",
+              "it": "Nome non valido", "ru": "Недопустимое имя", "sv": "Ogiltigt namn",
+              "da": "Ugyldigt navn", "ar": "اسم غير صالح"], en: "Invalid Name")
+    }
+
+    static var pleaseEnterFileName: String {
+        pick(["ja": "ファイル名を入力してください。", "zh": "请输入文件名。", "zh-Hant": "請輸入檔案名稱。",
+              "fr": "Veuillez saisir un nom de fichier.", "de": "Bitte einen Dateinamen eingeben.", "es": "Introduzca un nombre de archivo.",
+              "it": "Inserisci un nome file.", "ru": "Пожалуйста, введите имя файла.", "sv": "Ange ett filnamn.",
+              "da": "Angiv et filnavn.", "ar": "يرجى إدخال اسم الملف."], en: "Please enter a file name.")
+    }
+
+    static var saveFailed: String {
+        pick(["ja": "保存に失敗しました", "zh": "保存失败", "zh-Hant": "儲存失敗",
+              "fr": "Échec de l’enregistrement", "de": "Speichern fehlgeschlagen", "es": "Error al guardar",
+              "it": "Salvataggio non riuscito", "ru": "Не удалось сохранить", "sv": "Det gick inte att spara",
+              "da": "Kunne ikke gemme", "ar": "فشل الحفظ"], en: "Save Failed")
+    }
+
+    static var backupFailedMessage: String {
+        pick(["ja": "バックアップの作成中に問題が発生しました。", "zh": "创建备份时出现问题。", "zh-Hant": "建立備份時發生問題。",
+              "fr": "Un problème est survenu lors de la sauvegarde.", "de": "Beim Erstellen der Sicherung ist ein Fehler aufgetreten.", "es": "Algo salió mal al crear la copia de seguridad.",
+              "it": "Si è verificato un problema durante il backup.", "ru": "Не удалось создать резервную копию.", "sv": "Något gick fel när säkerhetskopian skapades.",
+              "da": "Noget gik galt under oprettelsen af sikkerhedskopien.", "ar": "حدث خطأ أثناء إنشاء النسخة الاحتياطية."], en: "Something went wrong while making a backup.")
+    }
+
+    static var backupSaved: String {
+        pick(["ja": "バックアップを保存しました", "zh": "备份已保存", "zh-Hant": "備份已儲存",
+              "fr": "Sauvegarde enregistrée", "de": "Sicherung gespeichert", "es": "Copia de seguridad guardada",
+              "it": "Backup salvato", "ru": "Копия сохранена", "sv": "Säkerhetskopian sparades",
+              "da": "Sikkerhedskopi gemt", "ar": "تم حفظ النسخة الاحتياطية"], en: "Backup Saved")
+    }
+
+    static var backupSavedMessage: String {
+        pick(["ja": "ファイルを保存しました。", "zh": "文件已成功保存。", "zh-Hant": "檔案已成功儲存。",
+              "fr": "Votre fichier a bien été enregistré.", "de": "Die Datei wurde erfolgreich gesichert.", "es": "El archivo se ha guardado correctamente.",
+              "it": "Il file è stato salvato correttamente.", "ru": "Файл успешно сохранён.", "sv": "Filen har sparats.",
+              "da": "Filen er gemt.", "ar": "تم حفظ الملف بنجاح."], en: "Your file has been saved successfully.")
+    }
+
+    // Settings screen toggle.
+    static var fullFormulaRecalc: String {
+        pick(["ja": "数式をすべて再計算", "zh": "完全重新计算公式", "zh-Hant": "完整重新計算公式",
+              "fr": "Recalcul complet des formules", "de": "Vollständige Neuberechnung", "es": "Recálculo completo de fórmulas",
+              "it": "Ricalcolo completo formule", "ru": "Полный пересчёт формул", "sv": "Fullständig omräkning",
+              "da": "Fuld genberegning", "ar": "إعادة حساب كل الصيغ"], en: "Full Formula Recalc")
     }
 }

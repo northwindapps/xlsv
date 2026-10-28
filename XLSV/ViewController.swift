@@ -2662,7 +2662,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         }
         
         
-        let alert = UIAlertController(title: "Alert", message: message, preferredStyle: .alert)
+        let alert = UIAlertController(title: PanelStrings.alert, message: message, preferredStyle: .alert)
         
         
         alert.addAction(UIAlertAction(title: yes, style: .default, handler: { action in
@@ -2802,7 +2802,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         }
         
         
-        let alert = UIAlertController(title: "Alert", message: message, preferredStyle: .alert)
+        let alert = UIAlertController(title: PanelStrings.alert, message: message, preferredStyle: .alert)
         
         
         alert.addAction(UIAlertAction(title: yes, style: .default, handler: { action in
@@ -3251,17 +3251,9 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         // Unflushed edits exist (see PendingXlsxChangeSet.swift) and this is
         // the once-daily backup trigger -- backing up now would otherwise
         // silently snapshot a stale on-disk file. Let the user choose.
-        var message = "You have unsaved changes. Save them now before today's backup?"
-        var saveNow = "Save now"
-        var notNow = "Not now"
-        let locationstr = (NSLocale.preferredLanguages[0] as String?) ?? "en"
-        if locationstr.contains("ja") {
-            message = "未保存の変更があります。今日のバックアップの前に保存しますか？"
-            saveNow = "今すぐ保存"
-            notNow = "後で"
-        }
-
-        let alert = UIAlertController(title: "Unsaved Changes", message: message, preferredStyle: .alert)
+        let saveNow = PanelStrings.saveNow
+        let notNow = PanelStrings.notNow
+        let alert = UIAlertController(title: PanelStrings.unsavedChanges, message: PanelStrings.saveBeforeBackup, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: saveNow, style: .default) { [weak self] _ in
             self?.flushPendingXlsxChangesIfNeeded()
             proceedWithDailyBackup()
@@ -3342,12 +3334,12 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         panel.widthSlider.minimumValue = 20
         panel.widthSlider.maximumValue = 300
         panel.widthSlider.value = Float(currentWidth)
-        panel.widthLabel.text = "Width: \(Int(currentWidth))"
+        panel.widthLabel.text = "\(PanelStrings.width): \(Int(currentWidth))"
 
         panel.heightSlider.minimumValue = 15
         panel.heightSlider.maximumValue = 150
         panel.heightSlider.value = Float(currentHeight)
-        panel.heightLabel.text = "Height: \(Int(currentHeight))"
+        panel.heightLabel.text = "\(PanelStrings.height): \(Int(currentHeight))"
 
         panel.widthSlider.addTarget(self, action: #selector(cellSizePatchWidthChanged(_:)), for: .valueChanged)
         panel.heightSlider.addTarget(self, action: #selector(cellSizePatchHeightChanged(_:)), for: .valueChanged)
@@ -3372,7 +3364,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             appd.cswLocation.append(column)
             appd.customSizedWidth.append(newWidth)
         }
-        cellSizePatchSlider?.widthLabel.text = "Width: \(Int(newWidth))"
+        cellSizePatchSlider?.widthLabel.text = "\(PanelStrings.width): \(Int(newWidth))"
 
         appd.pendingCellSizeChanges = true
         updateUnsavedDataReminderVisibility()
@@ -3392,7 +3384,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             appd.cshLocation.append(row)
             appd.customSizedHeight.append(newHeight)
         }
-        cellSizePatchSlider?.heightLabel.text = "Height: \(Int(newHeight))"
+        cellSizePatchSlider?.heightLabel.text = "\(PanelStrings.height): \(Int(newHeight))"
 
         appd.pendingCellSizeChanges = true
         updateUnsavedDataReminderVisibility()
@@ -3556,7 +3548,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                                 alert.addAction(UIAlertAction(title: msgMore, style: .default){ _ in
                                     self.panGestureShow2()
                                 })
-                                alert.addAction(UIAlertAction(title: "Cancel", style: .cancel){ _ in
+                                alert.addAction(UIAlertAction(title: PanelStrings.cancel, style: .cancel){ _ in
                                     self.myCollectionView.reloadData()
                                 })
                                 self.present(alert, animated: true)
@@ -3574,7 +3566,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                                         self.fillFunctionInSelectedCellContent(direction: 1)
                                     }
                                 })
-                                alert.addAction(UIAlertAction(title: "Cancel", style: .cancel){ _ in
+                                alert.addAction(UIAlertAction(title: PanelStrings.cancel, style: .cancel){ _ in
                                     self.myCollectionView.reloadData()
                                 })
                                 alert.addAction(UIAlertAction(title: msgMore, style: .default){ _ in
@@ -4426,7 +4418,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         guard !buffer.isEmpty else { return }
         rangeCopyBuffer = buffer
         // Panel stays open: tap the destination cell, then Paste.
-        rsview?.copyandpaste.setTitle("Copied (\(buffer.count))", for: .normal)
+        rsview?.copyandpaste.setTitle(PanelStrings.copied(buffer.count), for: .normal)
         rsview?.paste.isEnabled = true
     }
 
@@ -4434,12 +4426,12 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         if isExcel && currentindex != nil && !rangeCopyBuffer.isEmpty {
             let ecol = ExcelHelper().GetExcelColumnName(columnNumber: currentindex.item)
             let alert = UIAlertController(
-                title: "Paste Copied Values",
-                message: "Paste \(rangeCopyBuffer.count) copied cell(s) starting from cell " + ecol + String(realRow(forDisplaySection: currentindex.section)) + "?",
+                title: PanelStrings.pasteCopiedValues,
+                message: PanelStrings.pasteConfirm(count: rangeCopyBuffer.count, cell: ecol + String(realRow(forDisplaySection: currentindex.section))),
                 preferredStyle: .alert
             )
             
-            alert.addAction(UIAlertAction(title: "Yes", style: .default) { _ in
+            alert.addAction(UIAlertAction(title: PanelStrings.yes, style: .default) { _ in
                 self.takeDailyBackup(msg: "before_copyPaste_")
                 let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
                 let sheetIdx = Int(appd.sheetNameIds[self.currentFileNameCollectionViewIdx.item])
@@ -4541,7 +4533,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 }
                 
             })
-            alert.addAction(UIAlertAction(title: "No", style: .cancel){ _ in
+            alert.addAction(UIAlertAction(title: PanelStrings.no, style: .cancel){ _ in
             })
             self.present(alert, animated: true)
         }
@@ -5588,9 +5580,8 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     @objc func openFormatView() {
         // A cell must be selected -- everything the panel does targets the cursor cell.
         guard !cursor.isEmpty else {
-            let ja = (NSLocale.preferredLanguages.first ?? "en").hasPrefix("ja")
             let a = UIAlertController(title: nil,
-                                      message: ja ? "先にセルを選択してください。" : "Select a cell first.",
+                                      message: PanelStrings.selectCellFirst,
                                       preferredStyle: .alert)
             a.addAction(UIAlertAction(title: "OK", style: .default))
             present(a, animated: true)
@@ -6548,16 +6539,16 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                                 
                                 if (!rlt) {
                                     let alert = UIAlertController(
-                                        title: "Something went wrong",
-                                        message: "We recommend loading from backups.",
+                                        title: PanelStrings.somethingWentWrong,
+                                        message: PanelStrings.recommendBackups,
                                         preferredStyle: .alert
                                     )
 
-                                    let loadAction = UIAlertAction(title: "Load from Backups", style: .default) { _ in
+                                    let loadAction = UIAlertAction(title: PanelStrings.loadFromBackups, style: .default) { _ in
                                         self.moveToBackupsView()
                                     }
                                     
-                                    let cancelAction = UIAlertAction(title: "Cancel", style: .cancel, handler: nil)
+                                    let cancelAction = UIAlertAction(title: PanelStrings.cancel, style: .cancel, handler: nil)
 
                                     alert.addAction(loadAction)
                                     alert.addAction(cancelAction)
@@ -7337,13 +7328,13 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             
             
             print("wsSheetIndex",appd.wsSheetIndex)
-            var message = "Set a sheet name."
-            var yes = "OK"
-            var no = "No"
+            let message = PanelStrings.setSheetName
+            let yes = "OK"
+            let no = PanelStrings.no
             let locationstr = (NSLocale.preferredLanguages[0] as String?)!
             
             
-            let alert = UIAlertController(title: "SHEET NAME", message: message, preferredStyle: .alert)
+            let alert = UIAlertController(title: PanelStrings.sheetName, message: message, preferredStyle: .alert)
             alert.addTextField()
             
             
@@ -7442,7 +7433,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
         
         if appd.sheetNames.count <= 1 {
-            let errorAlert = UIAlertController(title: "ERROR", message: "The book needs at least one sheet.", preferredStyle: .alert)
+            let errorAlert = UIAlertController(title: PanelStrings.error, message: PanelStrings.needOneSheet, preferredStyle: .alert)
             errorAlert.addAction(UIAlertAction(title: "OK", style: .default))
             self.present(errorAlert, animated: true)
             return
@@ -7455,13 +7446,13 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             let sheetIdx = Int(appd.sheetNameIds[self.currentFileNameCollectionViewIdx.item])
             appd.wsSheetIndex = sheetIdx!
             print("wsSheetIndex",appd.wsSheetIndex)
-            var message = "Set a sheet name."
-            var yes = "OK"
-            var no = "No"
+            let message = PanelStrings.setSheetName
+            let yes = "OK"
+            let no = PanelStrings.no
             let locationstr = (NSLocale.preferredLanguages[0] as String?)!
             
             
-            let alert = UIAlertController(title: "SHEET NAME", message: message, preferredStyle: .alert)
+            let alert = UIAlertController(title: PanelStrings.sheetName, message: message, preferredStyle: .alert)
             alert.addTextField()
             
             alert.textFields?[0].text = localFileNames[currentFileNameCollectionViewIdx.item]
@@ -7537,13 +7528,13 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             let sheetIdx = Int(appd.sheetNameIds[self.currentFileNameCollectionViewIdx.item])
             appd.wsSheetIndex = sheetIdx!
             print("wsSheetIndex",appd.wsSheetIndex)
-            var message = "Set a new sheet name."
-            var yes = "OK"
-            var no = "No"
+            let message = PanelStrings.setNewSheetName
+            let yes = "OK"
+            let no = PanelStrings.no
             let locationstr = (NSLocale.preferredLanguages[0] as String?)!
             
             
-            let alert = UIAlertController(title: "NEW SHEET NAME", message: message, preferredStyle: .alert)
+            let alert = UIAlertController(title: PanelStrings.newSheetName, message: message, preferredStyle: .alert)
             alert.addTextField()
             
             let oldname = localFileNames[currentFileNameCollectionViewIdx.item]
@@ -7557,7 +7548,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                                          .replacingOccurrences(of: "<", with: "&lt;")
                 
                 if let index = self.localFileNames.firstIndex(of: name) {
-                    let errorAlert = UIAlertController(title: "ERROR", message: "Duplication in sheet names", preferredStyle: .alert)
+                    let errorAlert = UIAlertController(title: PanelStrings.error, message: PanelStrings.duplicateSheetName, preferredStyle: .alert)
                     errorAlert.addAction(UIAlertAction(title: "OK", style: .default))
                     self.present(errorAlert, animated: true)
                     return
@@ -9060,7 +9051,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     //sendEmail
     @objc func excelEmail() {
         let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
-        let alert = UIAlertController(title: "Export File", message: "Name the xlsx file", preferredStyle: .alert)
+        let alert = UIAlertController(title: PanelStrings.exportFile, message: PanelStrings.nameXlsxFile, preferredStyle: .alert)
 
         alert.addTextField { textField in
             textField.placeholder = appd.excelfilename.isEmpty ? "XLSV Backup File" :appd.excelfilename
@@ -9079,7 +9070,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             self?.presentExportDestinationChoice()
         }
 
-        let cancelAction = UIAlertAction(title: "Cancel", style: .cancel, handler: nil)
+        let cancelAction = UIAlertAction(title: PanelStrings.cancel, style: .cancel, handler: nil)
 
         alert.addAction(confirmAction)
         alert.addAction(cancelAction)
@@ -9095,13 +9086,13 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     // whatever workflow specifically needs Mail).
     func presentExportDestinationChoice() {
         let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "Export via Files", style: .default) { [weak self] _ in
+        sheet.addAction(UIAlertAction(title: PanelStrings.exportViaFiles, style: .default) { [weak self] _ in
             self?.proceedToFilesExport()
         })
-        sheet.addAction(UIAlertAction(title: "Send via Email", style: .default) { [weak self] _ in
+        sheet.addAction(UIAlertAction(title: PanelStrings.sendViaEmail, style: .default) { [weak self] _ in
             self?.proceedToMailExport()
         })
-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.addAction(UIAlertAction(title: PanelStrings.cancel, style: .cancel))
         // Action sheets on iPad need a popover anchor or they crash outright --
         // there's no natural source button here (this can be reached from more
         // than one place), so anchor to the view's center.
@@ -9186,7 +9177,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             self.hideLoading()
 
             guard !exportURLs.isEmpty else {
-                self.showResultAlert(title: "Export Failed", message: "Something went wrong while preparing the file.")
+                self.showResultAlert(title: PanelStrings.exportFailed, message: PanelStrings.exportFailedMessage)
                 return
             }
 
@@ -9197,7 +9188,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        showResultAlert(title: "Export Complete", message: "Your file has been saved.")
+        showResultAlert(title: PanelStrings.exportComplete, message: PanelStrings.fileSaved)
     }
 
     // Restored original export mechanism (this whole file used to route
@@ -9227,7 +9218,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             self.hideLoading()
 
             guard MFMailComposeViewController.canSendMail() else {
-                self.showResultAlert(title: "Mail Not Available", message: "This device isn't configured to send mail.")
+                self.showResultAlert(title: PanelStrings.mailNotAvailable, message: PanelStrings.mailNotConfigured)
                 return
             }
 
@@ -9265,14 +9256,14 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
 
     @objc func filesave() {
         let alert = UIAlertController(
-            title: "Save Backup",
-            message: "Enter a file name",
+            title: PanelStrings.saveBackup,
+            message: PanelStrings.enterFileName,
             preferredStyle: .alert
         )
         
         // Add text field
         alert.addTextField { textField in
-            textField.placeholder = "e.g. backup.xlsx"
+            textField.placeholder = PanelStrings.fileNameExample
         }
         
         // Save action
@@ -9282,12 +9273,12 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         // That cycle needs no external reference to persist, so it never breaks on
         // its own even after the alert is dismissed -- and since this closure also
         // captures self, self stays trapped in it forever too.
-        let saveAction = UIAlertAction(title: "Save", style: .default) { [weak self, weak alert] _ in
+        let saveAction = UIAlertAction(title: PanelStrings.save, style: .default) { [weak self, weak alert] _ in
             guard let self = self else { return }
             let fileName = alert?.textFields?.first?.text ?? ""
 
             if fileName.isEmpty {
-                self.showResultAlert(title: "Invalid Name", message: "Please enter a file name.")
+                self.showResultAlert(title: PanelStrings.invalidName, message: PanelStrings.pleaseEnterFileName)
                 return
             }
 
@@ -9306,9 +9297,9 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                     let url = self.writeCsvBackup(filename: fileName)
                     self.hideLoading()
                     if url == nil {
-                        self.showResultAlert(title: "Save Failed", message: "Something went wrong while making a backup.")
+                        self.showResultAlert(title: PanelStrings.saveFailed, message: PanelStrings.backupFailedMessage)
                     } else {
-                        self.showResultAlert(title: "Backup Saved", message: "Your file has been saved successfully.")
+                        self.showResultAlert(title: PanelStrings.backupSaved, message: PanelStrings.backupSavedMessage)
                     }
                     return
                 }
@@ -9336,15 +9327,15 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 self.hideLoading()
 
                 if url == nil {
-                    self.showResultAlert(title: "Save Failed", message: "Something went wrong while making a backup.")
+                    self.showResultAlert(title: PanelStrings.saveFailed, message: PanelStrings.backupFailedMessage)
                 } else {
-                    self.showResultAlert(title: "Backup Saved", message: "Your file has been saved successfully.")
+                    self.showResultAlert(title: PanelStrings.backupSaved, message: PanelStrings.backupSavedMessage)
                 }
             }
         }
         
         // Cancel action
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: PanelStrings.cancel, style: .cancel))
         alert.addAction(saveAction)
         
         self.present(alert, animated: true)
