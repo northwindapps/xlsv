@@ -3031,10 +3031,17 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         // storyboard instantiates this view via init(coder:), never
         // init(adSize:)) -- standard 320x50 banner, fits within the
         // storyboard's constraint-driven container.
-//        bannerview.adSize = AdSizeBanner
-//        bannerview.adUnitID = "ca-app-pub-5284441033171047/5452654189"
-//        bannerview.rootViewController = self
-//        bannerview.load(Request())
+        bannerview.adSize = AdSizeBanner
+        // Debug (Xcode) runs use Google's official test banner unit, so the
+        // banner is visible while testing without serving real ads (which
+        // AdMob policy forbids). Release/TestFlight/App Store use the real unit.
+        #if DEBUG
+        bannerview.adUnitID = "ca-app-pub-3940256099942544/2934735176"
+        #else
+        bannerview.adUnitID = "ca-app-pub-5284441033171047/5452654189"
+        #endif
+        bannerview.rootViewController = self
+        bannerview.load(Request())
         
         Thread.sleep(forTimeInterval: 0.5)
         let pointA = CGPoint.init(x: 600, y: 600)
