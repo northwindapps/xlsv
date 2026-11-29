@@ -116,7 +116,7 @@ class Service {
                 }
                 
                 //regular expression
-                var xmlString = try? String(contentsOf: url2)
+                var xmlString = (try? String(contentsOf: url2)).map(Service.unprefixedSpreadsheetML)
                 if (xmlString != nil){
                     let generalNumFmt = "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
                     
@@ -145,11 +145,17 @@ class Service {
                     
                     let xml = XMLHash.parse(xmlString!)
                     let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
+                    // Not well-formed / empty styles.xml: nothing to index (and every
+                    // xml.children.first! below would crash).
+                    guard xml.children.first != nil else { return xmlString }
 
                     var numFmts = [String]()
                     var formatCodes = [String]()
                     // Assuming `xml` is your XML object
-                    for child in xml.children.first!.children[0].children {
+                    // <numFmts> is optional and not necessarily the first child --
+                    // children[0] crashed on an empty <styleSheet/> and silently read
+                    // <fonts> instead when numFmts was absent.
+                    for child in xml.children.first!.children.first(where: { $0.element?.name == "numFmts" })?.children ?? [] {
                         if child.element?.name == "numFmt" {
                             // Get the attributes
                             let attributes = child.element?.allAttributes
@@ -168,7 +174,7 @@ class Service {
                     
                     var numFmtIds = [Int]()
                     // Assuming `xml` is your XML object
-                    for child in xml.children.first!.children.first(where: { $0.element?.name == "cellXfs" })!.children {
+                    for child in xml.children.first!.children.first(where: { $0.element?.name == "cellXfs" })?.children ?? [] {
                         if let id = child.element?.allAttributes["numFmtId"]?.text {
                             numFmtIds.append(Int(id) ?? -1)
                         }
@@ -177,7 +183,7 @@ class Service {
                     
                     var cellXfs = [Int]()
                     // Assuming `xml` is your XML object
-                    for child in xml.children.first!.children.first(where: { $0.element?.name == "cellXfs" })!.children {
+                    for child in xml.children.first!.children.first(where: { $0.element?.name == "cellXfs" })?.children ?? [] {
                         if let borderId = child.element?.allAttributes["borderId"]?.text {
                             cellXfs.append(Int(borderId) ?? -1)
                         }
@@ -185,7 +191,7 @@ class Service {
                     
                     var cellStyleXfs = [Int]()
                     // Assuming `xml` is your XML object
-                    for child in xml.children.first!.children.first(where: { $0.element?.name == "cellStyleXfs" })!.children {
+                    for child in xml.children.first!.children.first(where: { $0.element?.name == "cellStyleXfs" })?.children ?? [] {
                         if let borderId = child.element?.allAttributes["borderId"]?.text {
                             cellStyleXfs.append(Int(borderId) ?? -1)
                         }
@@ -241,7 +247,7 @@ class Service {
                         return result
                     }
                     // Assuming `xml` is your XML object
-                    for child in xml.children.first!.children.first(where: { $0.element?.name == "borders" })!.children{
+                    for child in xml.children.first!.children.first(where: { $0.element?.name == "borders" })?.children ?? [] {
                         if child.children.count > 0{
                             border_lefts.append(0)
                             border_rights.append(0)
@@ -296,7 +302,7 @@ class Service {
                     var xfHorizontalAligns = [String]()
                     var xfVerticalAligns = [String]()
                     var xfWrapTexts = [Bool]()
-                    for child in xml.children.first!.children.first(where: { $0.element?.name == "cellXfs" })!.children {
+                    for child in xml.children.first!.children.first(where: { $0.element?.name == "cellXfs" })?.children ?? [] {
                         xfFontIds.append(Int(child.element?.allAttributes["fontId"]?.text ?? "") ?? -1)
                         xfFillIds.append(Int(child.element?.allAttributes["fillId"]?.text ?? "") ?? -1)
                         if let alignmentEl = child.children.first(where: { $0.element?.name == "alignment" }) {
@@ -5873,3 +5879,28 @@ class XMLValidator: NSObject, XMLParserDelegate {
 //        return nil
 //    }
 
+
+extension Service {
+    // Some producers write a part entirely with a namespace prefix bound to
+    // spreadsheetml (<x:styleSheet xmlns:x="...spreadsheetml/2006/main"><x:cellXfs>...),
+    // which is legal OOXML but defeats every bare-name lookup (`name == "cellXfs"`)
+    // and string splice (`"</cellXfs>"`) in testExtractStyle -- LibreOffice corpus
+    // tdf122336.xlsx crashed Form Fill on open with a force-unwrap there. Rewrites
+    // such a part into the equivalent default-namespace form; anything else
+    // (already unprefixed, or a prefixed root that also declares a default
+    // namespace, where dropping the prefix could collide) is returned unchanged.
+    static func unprefixedSpreadsheetML(_ xml: String) -> String {
+        guard let root = xml.range(of: #"<([A-Za-z_][\w.-]*):(styleSheet|worksheet|sst|workbook)\b[^>]*>"#,
+                                   options: .regularExpression) else { return xml }
+        let rootTag = String(xml[root])
+        guard let colon = rootTag.firstIndex(of: ":") else { return xml }
+        let prefix = String(rootTag[rootTag.index(after: rootTag.startIndex)..<colon])
+        guard rootTag.contains("xmlns:\(prefix)=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"")
+                || rootTag.contains("xmlns:\(prefix)=\"http://purl.oclc.org/ooxml/spreadsheetml/main\""),
+              !rootTag.contains(" xmlns=") else { return xml }
+        return xml
+            .replacingOccurrences(of: "<\(prefix):", with: "<")
+            .replacingOccurrences(of: "</\(prefix):", with: "</")
+            .replacingOccurrences(of: "xmlns:\(prefix)=", with: "xmlns=")
+    }
+}

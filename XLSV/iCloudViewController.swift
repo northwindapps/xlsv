@@ -487,14 +487,17 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
     func getExcelSheetNamesAndIds(path:String,wsIndex:Int = 1){
         do{
             let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
-            let file = XLSXFile(filepath: path)
             //get all worksheets
-            if let workbook = try file?.parseWorkbooks().first {
+            // XlsxWorkbookIndex, not CoreXLSX's parseWorkbooks, which throws on any
+            // relationship type it doesn't know -- leaving sheetNames stale here made
+            // ViewController's add-sheet flow crash on its `nameId!`.
+            do {
+                let workbook = try XlsxWorkbookIndex(xlsxPath: path)
                 // Extracting non-nil sheet IDs using compactMap. This is where sheetNameIds retrieved
-                let sheetNameIds = workbook.sheets.items.compactMap { $0.id }
+                let sheetNameIds = workbook.sheets.compactMap { $0.sheetId }
                 print("Sheet Name IDs:", sheetNameIds)
                 appd.sheetNameIds = sheetNameIds
-                let sheetNames = workbook.sheets.items.compactMap { $0.name }
+                let sheetNames = workbook.sheets.map { $0.name }
                 print("Sheet Names:", sheetNames)
                 appd.sheetNames = sheetNames
             }

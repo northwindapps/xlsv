@@ -212,14 +212,15 @@ class ExcelHelper{
            
            
            //get all worksheets
-           if let workbook = try file?.parseWorkbooks().first {
-               let worksheetPaths = try file?.parseWorksheetPathsAndNames(workbook: workbook) ?? []
-               
+           // XlsxWorkbookIndex instead of CoreXLSX's parseWorkbooks/parseWorksheetPaths*:
+           // those throw on any relationship type CoreXLSX doesn't know (see its doc comment).
+           let workbookIndex = try XlsxWorkbookIndex(xlsxPath: path)
+           do {
+               let worksheetPaths = workbookIndex.worksheets
+
                var tempSheets: [(name: String, id: Int, idString: String)] = []
 
                for (name, path) in worksheetPaths {
-                   guard let name = name else { continue }
-                   
                    let idString = path.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
                    if let id = Int(idString) {
                        tempSheets.append((name: name, id: id, idString: idString))
@@ -241,13 +242,11 @@ class ExcelHelper{
            //appd.ws_total_pages = sheetsNumber
            //only show first page.
            //for path in try file!.parseWorksheetPaths() {
-           let paths = try file!.parseWorksheetPaths()
-           // Filter files with "sheet1.xml" in their file name
-           var sheet1Files = paths.filter { $0.hasSuffix("sheet" + String(wsIndex) + ".xml") }
-           if sheet1Files == nil{
-               let reIdx1 = appd.sheetNameIds.firstIndex(of: String(wsIndex))
-               sheet1Files = paths.filter { $0.hasSuffix("sheet" + String(reIdx1 ?? 0) + ".xml") }
-           }
+           let paths = workbookIndex.worksheets.map { $0.path }
+           // Exact file-name match: hasSuffix("sheet1.xml") also matched "sheet11.xml".
+           // (The old `if sheet1Files == nil` fallback here could never run -- an
+           // array is never nil -- and was removed.)
+           let sheet1Files = paths.filter { ($0 as NSString).lastPathComponent == "sheet" + String(wsIndex) + ".xml" }
 
            // `path` (the func parameter) gets shadowed by the worksheet entry path below --
            // capture the on-disk xlsx filepath under its own name first, so the raw XML read
@@ -1441,6 +1440,9 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
     private var defaultRowHeight: String?
 
     private var inSheetData = false
+    // Implicit-position tracking for <row>/<c> elements without an r attribute.
+    private var currentRowNumber: UInt = 0
+    private var lastColumnNumber = 0
     private var currentCell: FastCell?
     private var currentElement = ""
     private var textBuffer = ""
@@ -1490,24 +1492,76 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
     }
 
     // Mirrors CellReference's own Decodable init (column letters + row number split
-    // at the last letter), just without going through a Decoder.
-    private func parseCellReference(_ ref: String) -> CellReference? {
+    // at the last letter), just without going through a Decoder. Also returns the
+    // 1-based column number (ColumnReference.intValue is internal to CoreXLSX), which
+    // the implicit-position tracking below needs.
+    private func parseCellReference(_ ref: String) -> (CellReference, Int)? {
         guard let lastLetterIndex = ref.lastIndex(where: { $0.isLetter }) else { return nil }
         let separatorIndex = ref.index(after: lastLetterIndex)
-        guard let column = ColumnReference(ref[..<separatorIndex]) else { return nil }
+        let letters = ref[..<separatorIndex]
+        guard let column = ColumnReference(letters) else { return nil }
         guard let row = UInt(ref[separatorIndex...]) else { return nil }
-        return CellReference(column, row)
+        var columnNumber = 0
+        for scalar in letters.unicodeScalars {
+            let v = Int(scalar.value)
+            columnNumber = columnNumber * 26 + ((v >= 97 ? v - 32 : v) - 64)
+        }
+        return (CellReference(column, row), columnNumber)
+    }
+
+    private static func columnLetters(_ number: Int) -> String {
+        var n = number
+        var scalars: [Character] = []
+        while n > 0 {
+            let r = (n - 1) % 26
+            scalars.insert(Character(UnicodeScalar(UInt8(65 + r))), at: 0)
+            n = (n - 1) / 26
+        }
+        return String(scalars)
+    }
+
+    // Element names are matched without any namespace prefix: some producers write
+    // the whole sheet as <x:worksheet><x:sheetData><x:row><x:c>... (legal OOXML --
+    // the prefix is just bound to the spreadsheetml namespace), which with
+    // shouldProcessNamespaces=false would otherwise match none of the cases below
+    // and load as an empty sheet (LibreOffice corpus tdf122336.xlsx). Unprefixed
+    // names -- the overwhelmingly common case -- return without allocating.
+    @inline(__always) private static func localName(_ qualified: String) -> String {
+        guard let colon = qualified.lastIndex(of: ":") else { return qualified }
+        return String(qualified[qualified.index(after: colon)...])
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        let elementName = Self.localName(elementName)
         currentElement = elementName
         switch elementName {
         case "sheetData":
             inSheetData = true
         case "row":
-            if inSheetData { rowCount += 1 }
+            if inSheetData {
+                rowCount += 1
+                // <row r> is optional in the spec: absent means "previous row + 1".
+                currentRowNumber = attributeDict["r"].flatMap { UInt($0) } ?? currentRowNumber + 1
+                lastColumnNumber = 0
+            }
         case "c":
-            guard inSheetData, let refString = attributeDict["r"], let ref = parseCellReference(refString) else {
+            guard inSheetData else {
+                currentCell = nil
+                return
+            }
+            // <c r> is optional too: absent means "the column after the previous
+            // cell in this row". Previously such cells were silently dropped
+            // (LibreOffice corpus row-index-1-based.xlsx lost 2 of 4 values).
+            let ref: CellReference
+            if let refString = attributeDict["r"], let parsed = parseCellReference(refString) {
+                ref = parsed.0
+                lastColumnNumber = parsed.1
+                currentRowNumber = parsed.0.row
+            } else if currentRowNumber > 0,
+                      let column = ColumnReference(Self.columnLetters(lastColumnNumber + 1)) {
+                lastColumnNumber += 1
+                ref = CellReference(column, currentRowNumber)
+            } else {
                 currentCell = nil
                 return
             }
@@ -1549,7 +1603,7 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
-        switch elementName {
+        switch Self.localName(elementName) {
         case "v":
             currentCell?.value = textBuffer
         case "f":
@@ -1582,6 +1636,144 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
     }
 }
 
+// Tolerant replacement for CoreXLSX's parseWorkbooks / parseWorksheetPathsAndNames /
+// parseWorksheetPaths, which decode every .rels entry through a closed
+// Relationship.SchemaType enum: a single relationship type CoreXLSX doesn't list
+// (sheetMetadata from Excel 365 dynamic arrays, rdRichValue* from in-cell pictures,
+// vbaProject, xmlMaps, Strict-OOXML purl.oclc.org types, ...) throws for the whole
+// file, and readExcel2 then silently loads nothing -- 27 of 304 LibreOffice corpus
+// files. CoreXLSX also didn't resolve a worksheet target against the workbook's
+// folder when _rels/.rels pointed at "/xl/workbook.xml" (absolute, which OPC
+// allows), returning "worksheets/sheet1.xml" -- not an archive entry (tdf139934).
+// Here relationship types are matched by suffix and unknown ones are ignored, and
+// every target is resolved to a real archive entry path (no leading "/").
+// Shared strings / styles / worksheet decoding still go through CoreXLSX -- those
+// read fixed part paths and never touch relationships.
+struct XlsxWorkbookIndex {
+    enum IndexError: Error {
+        case notAnArchive
+        case missingWorkbook
+    }
+
+    struct Sheet {
+        let name: String
+        let sheetId: String?
+        // Archive entry path of the worksheet part; nil for chartsheets/dialog
+        // sheets or a relationship whose target isn't in the archive.
+        let worksheetPath: String?
+    }
+
+    let workbookPath: String
+    // Every <sheet> in workbook.xml, in tab order.
+    let sheets: [Sheet]
+
+    // Worksheets only, in tab order -- what callers of
+    // parseWorksheetPathsAndNames actually needed.
+    var worksheets: [(name: String, path: String)] {
+        sheets.compactMap { s in s.worksheetPath.map { (name: s.name, path: $0) } }
+    }
+
+    init(xlsxPath: String) throws {
+        guard let archive = Archive(url: URL(fileURLWithPath: xlsxPath), accessMode: .read) else {
+            throw IndexError.notAnArchive
+        }
+        try self.init(archive: archive)
+    }
+
+    init(archive: Archive) throws {
+        // OPC part names are case-insensitive; map lowercased -> actual entry path
+        // so a rels target that differs only in case still resolves.
+        var entries = [String: String]()
+        for entry in archive {
+            entries[entry.path.lowercased()] = entry.path
+        }
+        func existing(_ path: String) -> String? { entries[path.lowercased()] }
+        func read(_ path: String) -> Data? {
+            guard let actual = existing(path), let entry = archive[actual] else { return nil }
+            var data = Data()
+            _ = try? archive.extract(entry, skipCRC32: true) { data += $0 }
+            return data
+        }
+
+        let rootRels = read("_rels/.rels").map { Self.relationships(in: $0, baseDir: "") } ?? []
+        guard let workbookPath = rootRels.first(where: { Self.type($0.type, is: "officeDocument") }).flatMap({ existing($0.target) })
+                ?? existing("xl/workbook.xml"),
+              let workbookData = read(workbookPath) else {
+            throw IndexError.missingWorkbook
+        }
+        self.workbookPath = workbookPath
+
+        let workbookDir = (workbookPath as NSString).deletingLastPathComponent
+        let relsPath = (workbookDir.isEmpty ? "" : workbookDir + "/") + "_rels/" + (workbookPath as NSString).lastPathComponent + ".rels"
+        var worksheetTargetById = [String: String]()
+        for rel in read(relsPath).map({ Self.relationships(in: $0, baseDir: workbookDir) }) ?? []
+        where Self.type(rel.type, is: "worksheet") {
+            if let actual = existing(rel.target) { worksheetTargetById[rel.id] = actual }
+        }
+
+        let collector = ElementCollector(wanted: ["sheet"])
+        collector.parse(workbookData)
+        sheets = collector.found.compactMap { attrs in
+            guard let name = attrs["name"] else { return nil }
+            // r:id -- the prefix is whatever the file bound the relationships
+            // namespace to, so match any "<prefix>:id".
+            let relId = attrs.first { $0.key.hasSuffix(":id") }?.value
+            return Sheet(name: name, sheetId: attrs["sheetId"],
+                         worksheetPath: relId.flatMap { worksheetTargetById[$0] })
+        }
+    }
+
+    // "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet",
+    // Strict "http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet", and
+    // lowercase "officedocument" variants all end in "/relationships/<kind>".
+    private static func type(_ type: String, is kind: String) -> Bool {
+        type.lowercased().hasSuffix("/relationships/" + kind.lowercased())
+    }
+
+    private static func relationships(in data: Data, baseDir: String) -> [(id: String, type: String, target: String)] {
+        let collector = ElementCollector(wanted: ["Relationship"])
+        collector.parse(data)
+        return collector.found.compactMap { attrs in
+            guard let id = attrs["Id"], let type = attrs["Type"], let target = attrs["Target"],
+                  attrs["TargetMode"] != "External" else { return nil }
+            return (id, type, resolve(target, baseDir: baseDir))
+        }
+    }
+
+    // Resolves a relationship target to an archive entry path: absolute targets
+    // ("/xl/worksheets/sheet1.xml") from the package root, relative ones from the
+    // source part's folder; "." / ".." segments and %-escapes normalised.
+    static func resolve(_ target: String, baseDir: String) -> String {
+        let decoded = target.removingPercentEncoding ?? target
+        var parts: [Substring] = decoded.hasPrefix("/") ? [] : baseDir.split(separator: "/")
+        for segment in decoded.split(separator: "/") {
+            if segment == "." { continue }
+            if segment == ".." { if !parts.isEmpty { parts.removeLast() }; continue }
+            parts.append(segment)
+        }
+        return parts.joined(separator: "/")
+    }
+
+    // Collects the attributes of every element with a wanted (prefix-stripped) name.
+    private final class ElementCollector: NSObject, XMLParserDelegate {
+        let wanted: Set<String>
+        var found: [[String: String]] = []
+        init(wanted: Set<String>) { self.wanted = wanted }
+
+        func parse(_ data: Data) {
+            let parser = XMLParser(data: data)
+            parser.shouldProcessNamespaces = false
+            parser.delegate = self
+            parser.parse()
+        }
+
+        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+            let local = elementName.split(separator: ":").last.map(String.init) ?? elementName
+            if wanted.contains(local) { found.append(attributeDict) }
+        }
+    }
+}
+
 
 
 
@@ -1594,10 +1786,9 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
 extension ExcelHelper {
     // Sheets in workbook (tab) order.
     func xlsxSheetList(path: String) -> [(name: String, path: String)] {
-        guard let file = XLSXFile(filepath: path),
-              let workbook = (try? file.parseWorkbooks())?.first,
-              let sheets = try? file.parseWorksheetPathsAndNames(workbook: workbook) else { return [] }
-        return sheets.map { (name: $0.name ?? "Sheet", path: $0.path) }
+        // XlsxWorkbookIndex, not CoreXLSX's parseWorkbooks: see its doc comment. It
+        // also returns real tab order (CoreXLSX listed sheets in .rels order).
+        (try? XlsxWorkbookIndex(xlsxPath: path))?.worksheets ?? []
     }
 
     // `location` uses the grid's "col,row" format (A1 = "1,1"). Pure; safe off the main thread.

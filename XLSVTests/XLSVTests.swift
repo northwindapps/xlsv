@@ -8,6 +8,8 @@
 
 import XCTest
 @testable import XLSV
+import CoreXLSX
+import ZIPFoundation
 final class XLSVTests: XCTestCase {
 
     override func setUpWithError() throws {
@@ -352,3 +354,188 @@ final class XLSVTests: XCTestCase {
     }
 
 }
+
+// MARK: - Import robustness (bugs found by the LibreOffice corpus harness)
+
+final class ImportRobustnessTests: XCTestCase {
+
+    private func parseSheet(_ xml: String) throws -> [String: String] {
+        let ws = try XCTUnwrap(FastWorksheetParser().parse(data: Data(xml.utf8)))
+        var out = [String: String]()
+        for c in ws.cells { out[c.reference.description] = c.value ?? c.inlineText ?? "" }
+        return out
+    }
+
+    func testFastParserAssignsImplicitPositionsToCellsWithoutR() throws {
+        let cells = try parseSheet("""
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>\
+        <row r="1"><c r="A1"><v>1</v></c><c><v>2</v></c><c><v>3</v></c></row>\
+        <row><c><v>4</v></c><c r="D2"><v>5</v></c><c><v>6</v></c></row>\
+        </sheetData></worksheet>
+        """)
+        XCTAssertEqual(cells, ["A1": "1", "B1": "2", "C1": "3", "A2": "4", "D2": "5", "E2": "6"])
+    }
+
+    func testFastParserReadsNamespacePrefixedSheet() throws {
+        let cells = try parseSheet("""
+        <x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData>\
+        <x:row r="1"><x:c r="A1" t="inlineStr"><x:is><x:t>hi</x:t></x:is></x:c><x:c r="B1"><x:v>7</x:v></x:c></x:row>\
+        </x:sheetData></x:worksheet>
+        """)
+        XCTAssertEqual(cells, ["A1": "hi", "B1": "7"])
+    }
+
+    func testUnprefixedSpreadsheetMLRewritesPrefixedStyles() {
+        let src = #"<?xml version="1.0"?><x:styleSheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:cellXfs><x:xf numFmtId="14"/></x:cellXfs></x:styleSheet>"#
+        XCTAssertEqual(Service.unprefixedSpreadsheetML(src),
+                       #"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs><xf numFmtId="14"/></cellXfs></styleSheet>"#)
+        let plain = #"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs/></styleSheet>"#
+        XCTAssertEqual(Service.unprefixedSpreadsheetML(plain), plain)
+    }
+
+    func testResolveRelationshipTargets() {
+        XCTAssertEqual(XlsxWorkbookIndex.resolve("worksheets/sheet1.xml", baseDir: "xl"), "xl/worksheets/sheet1.xml")
+        XCTAssertEqual(XlsxWorkbookIndex.resolve("/xl/worksheets/sheet1.xml", baseDir: "xl"), "xl/worksheets/sheet1.xml")
+        XCTAssertEqual(XlsxWorkbookIndex.resolve("../xl/./a%20b.xml", baseDir: "xl"), "xl/a b.xml")
+        XCTAssertEqual(XlsxWorkbookIndex.resolve("/xl/workbook.xml", baseDir: ""), "xl/workbook.xml")
+    }
+
+    // Absolute workbook target + unknown relationship types (sheetMetadata, vbaProject)
+    // + a chartsheet: CoreXLSX threw on this; the index must list exactly the worksheets
+    // in tab order with real archive paths.
+    func testWorkbookIndexToleratesUnknownRelTypesAndAbsoluteTargets() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".xlsx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let archive = try XCTUnwrap(Archive(url: url, accessMode: .create))
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+        let parts: [String: String] = [
+            "_rels/.rels": """
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\
+            <Relationship Id="rId1" Type="\(rel)officeDocument" Target="/xl/workbook.xml"/>\
+            <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officedocument/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>\
+            </Relationships>
+            """,
+            "xl/_rels/workbook.xml.rels": """
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\
+            <Relationship Id="rId9" Type="\(rel)sheetMetadata" Target="metadata.xml"/>\
+            <Relationship Id="rId8" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/>\
+            <Relationship Id="rId2" Type="\(rel)worksheet" Target="worksheets/sheet2.xml"/>\
+            <Relationship Id="rId1" Type="\(rel)worksheet" Target="/xl/worksheets/sheet1.xml"/>\
+            <Relationship Id="rId3" Type="\(rel)chartsheet" Target="chartsheets/sheet1.xml"/>\
+            </Relationships>
+            """,
+            "xl/workbook.xml": """
+            <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" \
+            xmlns:r="\(rel.dropLast())"><sheets>\
+            <sheet name="First" sheetId="1" r:id="rId1"/><sheet name="Second" sheetId="5" r:id="rId2"/>\
+            <sheet name="Chart" sheetId="6" r:id="rId3"/></sheets></workbook>
+            """,
+            "xl/worksheets/sheet1.xml": "<worksheet/>",
+            "xl/worksheets/sheet2.xml": "<worksheet/>",
+            "xl/chartsheets/sheet1.xml": "<chartsheet/>",
+        ]
+        for (path, text) in parts {
+            let data = Data(text.utf8)
+            try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(data.count)) { pos, size in
+                data.subdata(in: Int(pos)..<Int(pos) + size)
+            }
+        }
+
+        let index = try XlsxWorkbookIndex(xlsxPath: url.path)
+        XCTAssertEqual(index.workbookPath, "xl/workbook.xml")
+        XCTAssertEqual(index.worksheets.map { $0.name }, ["First", "Second"])
+        XCTAssertEqual(index.worksheets.map { $0.path }, ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"])
+        XCTAssertEqual(index.sheets.map { $0.sheetId }, ["1", "5", "6"])
+        XCTAssertEqual(ExcelHelper().xlsxSheetList(path: url.path).map { $0.name }, ["First", "Second"])
+    }
+}
+
+// MARK: - LibreOffice corpus import harness
+//
+// Runs ExcelHelper.readExcel2 over every sheet listed in a manifest built by
+// tools/libreoffice_corpus/make_expected.py and dumps what XLSV produced, one
+// JSON per sheet, for tools/libreoffice_corpus/compare.py to diff. Driven by
+// tools/libreoffice_corpus/run.py (which restarts after crashes/hangs);
+// skipped unless XLSV_CORPUS_MANIFEST / XLSV_CORPUS_OUT are set, so normal
+// test runs are unaffected. Note: readExcel2 overwrites the simulator app's
+// own Documents/sub/sheetN.xml working JSON.
+final class LibreOfficeCorpusTests: XCTestCase {
+
+    func testImportCorpus() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let manifestPath = env["XLSV_CORPUS_MANIFEST"], let outDir = env["XLSV_CORPUS_OUT"] else {
+            throw XCTSkip("XLSV_CORPUS_MANIFEST / XLSV_CORPUS_OUT not set")
+        }
+        let fm = FileManager.default
+        let outURL = URL(fileURLWithPath: outDir)
+        try fm.createDirectory(at: outURL, withIntermediateDirectories: true)
+        let inProgressURL = outURL.appendingPathComponent("inprogress.txt")
+        let skipURL = outURL.appendingPathComponent("skip.txt")
+        let skip = Set(((try? String(contentsOf: skipURL, encoding: .utf8)) ?? "")
+            .split(separator: "\n").map(String.init))
+
+        let manifest = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: manifestPath))) as? [[String: Any]])
+        let jsonDir = ReadWriteJSON().getDocumentsDirectory()
+
+        for entry in manifest {
+            guard let file = entry["file"] as? String, let sheets = entry["sheets"] as? [[String: Any]] else { continue }
+            for sheet in sheets {
+                guard sheet["skip"] == nil, let n = sheet["n"] as? Int else { continue }
+                let id = (file as NSString).lastPathComponent + "#" + String(n)
+                let resultURL = outURL.appendingPathComponent(id.replacingOccurrences(of: "/", with: "_") + ".json")
+                if skip.contains(id) || fm.fileExists(atPath: resultURL.path) { continue }
+
+                try id.write(to: inProgressURL, atomically: true, encoding: .utf8)
+                let jsonURL = jsonDir.appendingPathComponent("sheet\(n).xml")
+                try? fm.removeItem(at: jsonURL)
+
+                // Same non-UI steps, same order, as opening a file in the app:
+                // AppDelegate's Open-in handler / import runs testSandBox, then
+                // FileFillViewController.loadExcelSheet runs readExcel2 ->
+                // SheetImageReader -> testReadXMLSandBox (ViewController's is the
+                // same minus the image map). A crash anywhere here kills the
+                // process and run.py records this sheet as "crash".
+                let service = { Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "", imp_formula: [String]()) }
+                let t0 = CFAbsoluteTimeGetCurrent()
+                _ = service().testSandBox(fp: file)
+                ExcelHelper().readExcel2(path: file, wsIndex: n)
+                let seconds = CFAbsoluteTimeGetCurrent() - t0
+
+                let appd = UIApplication.shared.delegate as! AppDelegate
+                _ = SheetImageReader.imageMap(xlsxPath: file, sheetArchivePath: appd.loadedSheetArchivePath)
+                _ = service().testReadXMLSandBox(fp: file)
+                var result: [String: Any] = ["id": id, "file": file, "n": n, "seconds": seconds,
+                                             "loadedSheetArchivePath": appd.loadedSheetArchivePath,
+                                             "wentWrong": appd.wentWrong,
+                                             "sheetNames": appd.sheetNames,
+                                             "sheetNameIds": appd.sheetNameIds]
+                if let data = try? Data(contentsOf: jsonURL),
+                   let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    result["content"] = dict["content"] ?? []
+                    result["location"] = dict["location"] ?? []
+                } else {
+                    result["noOutput"] = true
+                    result["error"] = Self.diagnoseReadExcel2Failure(path: file)
+                }
+                try JSONSerialization.data(withJSONObject: result).write(to: resultURL)
+                try? fm.removeItem(at: inProgressURL)
+            }
+        }
+    }
+
+    // readExcel2 swallows its error (catch { print(error) }), and app stdout
+    // isn't captured from a cloned test simulator -- replay its CoreXLSX calls
+    // in the same order to name the step that threw.
+    private static func diagnoseReadExcel2Failure(path: String) -> String {
+        let index: XlsxWorkbookIndex
+        do { index = try XlsxWorkbookIndex(xlsxPath: path) } catch { return "XlsxWorkbookIndex: \(error)" }
+        guard let file = XLSXFile(filepath: path) else { return "XLSXFile(filepath:) returned nil" }
+        do { _ = try file.parseSharedStrings() } catch { return "parseSharedStrings: \(error)" }
+        for sheet in index.worksheets {
+            do { _ = try file.parseWorksheet(at: sheet.path) } catch { return "parseWorksheet(\(sheet.path)) fallback: \(error)" }
+        }
+        return "index/sharedStrings/worksheets all parse -- failure is elsewhere in readExcel2"
+    }
+}
+
