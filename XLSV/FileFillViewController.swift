@@ -8089,6 +8089,18 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     // just this call site wouldn't avoid that cost anyway -- only direct
     // reference/arithmetic formulas (e.g. "=O2*2") get the fast path, which is
     // also exactly the case that was observed crashing.
+    // The result Excel saved in the file for this formula cell, used when XLSV's own
+    // evaluator can't compute it (unsupported function, table reference, text result...).
+    // Only while the formula is still the one loaded from the file, so an edited formula
+    // never shows a stale value. Inputs edited in-app can still leave it stale until the
+    // file is recalculated in Excel.
+    private func savedFormulaResult(key: String, formula: String) -> String? {
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        guard let saved = appd.formulaCachedValues[key] else { return nil }
+        let strip = { (f: String) in f.replacingOccurrences(of: " ", with: "") }
+        return strip(saved.formula) == strip(formula) ? saved.value : nil
+    }
+
     private func recalculateSingleCell(index: Int, posKey: String) {
         guard index >= 0, index < content.count else { return }
         let raw = content[index]
@@ -8132,6 +8144,10 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             if service.parseExpression(currentFormula) != nil, let result = try? service.evaluate(currentFormula) {
                 resultStr = String(result)
             }
+        }
+
+        if Double(resultStr) == nil, let saved = savedFormulaResult(key: posKey, formula: raw) {
+            resultStr = saved
         }
 
         if let k = fLocationIndex(for: posKey) {
@@ -8345,6 +8361,10 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                     }
                 }
                 
+                if Double(filteredResult[i]) == nil,
+                   let saved = savedFormulaResult(key: filteredLocation[i], formula: filteredContent[i]) {
+                    filteredResult[i] = saved
+                }
                 calculated.insert(i)
             }
             

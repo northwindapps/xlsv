@@ -34,6 +34,7 @@ class ExcelHelper{
     var stringContent = [String]()
     var valueLocation = [String]()
     var valueContent = [String]()
+    var valueCached = [String]()   // parallel to valueContent: a formula cell's saved <v>, else ""
     
     var excelName = ""
     var dict = [[String:AnyObject]]()// = [-1:["location":["a2","b2"],"content":["apple","orange"],"column":20,"row":30] as AnyObject]
@@ -254,6 +255,7 @@ class ExcelHelper{
            let xlsxFilePath = path
 
            appd.loadedSheetArchivePath = ""
+           appd.formulaCachedValues = [:]
            if let path = try sheet1Files.first {
                perfLog("path \(path)")
                appd.loadedSheetArchivePath = path.hasPrefix("/") ? String(path.dropFirst()) : path
@@ -301,6 +303,7 @@ class ExcelHelper{
                stringContent = []
                valueLocation = []
                valueContent = []
+               valueCached = []
                
                // parseWorksheet(at:) re-extracts the zip entry and re-runs the XML decoder
                // from scratch on every call (no caching inside CoreXLSX) -- it was being
@@ -497,10 +500,12 @@ class ExcelHelper{
                            .filter { $0.value != nil || $0.formulaValue != nil || $0.inlineText != nil }
 
                        var formulaCheck = [String]()
+                       var cachedCheck = [String]()   // parallel to formulaCheck: <v> of formula cells
                        for i in 0..<columnCStrings.count {
                            let formulaContent = columnCStrings[i].formulaValue
                            let valueContentTemp = columnCStrings[i].value ?? columnCStrings[i].inlineText
                            
+                           cachedCheck.append(formulaContent == nil ? "" : (valueContentTemp ?? ""))
                            if formulaContent == nil {
                                // numbers never start with "=" or "'"; inline / t="str" text may
                                formulaCheck.append(CellText.fromFile(valueContentTemp!))
@@ -518,6 +523,7 @@ class ExcelHelper{
                            
                        }
                        valueContent.append(contentsOf: formulaCheck)//$0.value
+                       valueCached.append(contentsOf: cachedCheck)
                        valueLocation.append(contentsOf: columnCStrings.compactMap { $0.reference.description })
 
                    }
@@ -545,6 +551,7 @@ class ExcelHelper{
                    guard styleIndexByLocation[ref] != nil else { continue }
                    valueLocation.append(ref)
                    valueContent.append("")
+                   valueCached.append("")
                }
 
                print(String(format: "PERF readExcel2.mergedAnchorLoop: %.3fs", CFAbsoluteTimeGetCurrent() - __tMergedAnchorStart))
@@ -582,6 +589,12 @@ class ExcelHelper{
                    //https://stackoverflow.com/questions/36594179/remove-all-non-numeric-characters-from-a-string-in-swift
                    //colum index 0 is empty. empty, A,B,C ...
                    finalL_value.append(String(columnL) + "," + rowL)
+               }
+
+               if valueCached.count == valueContent.count {
+                   for i in 0..<valueContent.count where !valueCached[i].isEmpty && valueContent[i].hasPrefix("=") {
+                       appd.formulaCachedValues[finalL_value[i]] = (valueContent[i], valueCached[i])
+                   }
                }
 
                for i in 0..<stringLocation.count {

@@ -172,6 +172,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     // Archive entry path of that same worksheet part (e.g. "xl/worksheets/sheet1.xml"),
     // set alongside loadedSheetXML -- SheetImageReader starts from this part's rels.
     var loadedSheetArchivePath = ""
+    // Formula cells of the loaded sheet -> (formula as loaded, "=..."; the result Excel
+    // saved in <v>), keyed "col,row". readExcel2 rebuilds it per sheet. Used when XLSV's
+    // own evaluator can't compute a formula (unsupported function, table reference...),
+    // so the cell shows the file's last result instead of "error".
+    var formulaCachedValues = [String: (formula: String, value: String)]()
     var editHistory = [CellEditRecord]()
     var excelStyleIdx = [Int]()
     var excelStyleLocation = [String]()
