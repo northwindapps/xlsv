@@ -142,10 +142,13 @@ struct SheetTableStyles {
 
 // MARK: - model
 
-private struct ElementStyle {
+/// One resolved <dxf> (differential format): what a table-style element or a
+/// conditional-formatting rule changes. Shared with SheetConditionalFormats.
+struct ElementStyle {
     var fill: String?
     var fontColor: String?
     var bold: Bool?
+    var italic: Bool?
     var borders = [String: TableBorderEdge]()   // top/bottom/left/right/horizontal/vertical
 }
 
@@ -284,7 +287,7 @@ fileprivate struct ResolvedTable {
 
 // MARK: - colours
 
-private struct ColorResolver {
+struct ColorResolver {
     let themeColors: [String]
     private let tinter = Service(imp_sheetNumber: 0, imp_stringContents: [], imp_locations: [], imp_idx: [], imp_fileName: "", imp_formula: [])
 
@@ -371,7 +374,7 @@ private func cellRef(_ s: Substring) -> (col: Int, row: Int)? {
 
 // MARK: - XML parsers (namespace-processed, so producers' prefixes don't matter)
 
-private class NamespacedParser: NSObject, XMLParserDelegate {
+class NamespacedParser: NSObject, XMLParserDelegate {
     func parse(_ data: Data) {
         let p = XMLParser(data: data)
         p.shouldProcessNamespaces = true
@@ -422,12 +425,13 @@ private final class TablePartParser: NamespacedParser {
 }
 
 /// <dxfs> and <tableStyles> out of styles.xml.
-private final class StylesTableParser: NamespacedParser {
+final class StylesTableParser: NamespacedParser {
 
     struct Dxf {
         var fillAttrs: [String: String]?     // patternFill's bgColor (dxf convention) or fgColor
         var fontColorAttrs: [String: String]?
         var bold: Bool?
+        var italic: Bool?
         var borders = [String: (style: String, color: [String: String])]()
 
         func resolved(_ colors: ColorResolver) -> ElementStyle {
@@ -435,6 +439,7 @@ private final class StylesTableParser: NamespacedParser {
             el.fill = fillAttrs.flatMap(colors.color)
             el.fontColor = fontColorAttrs.flatMap(colors.color)
             el.bold = bold
+            el.italic = italic
             for (side, b) in borders where !b.style.isEmpty && b.style != "none" {
                 el.borders[side] = TableBorderEdge(style: b.style, color: colors.color(b.color) ?? "")
             }
@@ -464,6 +469,9 @@ private final class StylesTableParser: NamespacedParser {
         case "b" where parent == "font" && current != nil:
             let v = a["val"] ?? "1"
             current!.bold = v != "0" && v != "false"
+        case "i" where parent == "font" && current != nil:
+            let v = a["val"] ?? "1"
+            current!.italic = v != "0" && v != "false"
         case "color" where parent == "font" && current != nil:
             current!.fontColorAttrs = a
         case "bgColor" where parent == "patternFill" && current != nil:

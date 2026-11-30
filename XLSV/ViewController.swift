@@ -113,6 +113,14 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     // formatting -- see applyTableStyleLooks() and cellForItemAt's empty-cell path.
     var sheetTableStyles = SheetTableStyles.empty
 
+    // Excel conditional formatting for the loaded sheet (rules parsed once per load)
+    // and its current per-cell result, re-evaluated whenever values or formula
+    // results change -- see refreshConditionalFormats(). Drawn over everything else
+    // in cellForItemAt, never stored into bgcolor/tcolor, so it can't be saved or
+    // copied as an explicit cell format.
+    var sheetConditionalFormats = SheetConditionalFormats.empty
+    var cfLooks = [String: CFLook]()
+
     // Resolved from cellStyleId + appd's style tables (populated by
     // Service.testExtractStyle) once per sheet load -- see resolveCellStyles().
     // Kept for a later xlsx export to re-emit close to the original formatting, and
@@ -759,6 +767,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         }
         applyTableStyleLooks()
         applyPendingStyleOverlay()
+        refreshConditionalFormats()
         print("DEBUG-RESOLVE cells=\(cellStyleId.count) inBoundsStyleIndex=\(debugInBoundsHits) withNonDefaultColor=\(debugNonDefaultColor) withBorder=\(debugWithBorder) withAlign=\(debugWithAlign) withBold=\(debugWithBold) withItalic=\(debugWithItalic)")
     }
 
@@ -1053,8 +1062,9 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             if let i = locationIndex(for: key) {
 
                 let notFunc = content[i]
-                let isBold = i < cellBold.count && cellBold[i] == "1"
-                let isItalic = i < cellItalic.count && cellItalic[i] == "1"
+                let cf = cfLooks[key]
+                let isBold = cf?.bold ?? (i < cellBold.count && cellBold[i] == "1")
+                let isItalic = cf?.italic ?? (i < cellItalic.count && cellItalic[i] == "1")
                 let fontName = i < cellFontName.count ? cellFontName[i] : ""
                 if let idx = fLocationIndex(for: key) {
                     if f_calculated.count-1 < idx{
@@ -1204,6 +1214,10 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 cell.label2?.textColor = tcolor[i].count > 0
                     ? namedCellColor(tcolor[i], default: UIColor.black)
                     : UIColor.black
+                if let cf = cfLooks[key] {
+                    if let fill = cf.fill { cell.label2?.backgroundColor = namedCellColor(fill, default: UIColor.white) }
+                    if let color = cf.fontColor { cell.label2?.textColor = namedCellColor(color, default: UIColor.black) }
+                }
 
             }else{
                 cell.label2?.backgroundColor = UIColor.white
@@ -1992,6 +2006,8 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             }
             
             sheetTableStyles = .empty
+            sheetConditionalFormats = .empty
+            cfLooks = [:]
             if local_xlsx_file_path != "" {
                 print("yourExcelfile",local_xlsx_file_path)
                 let ehp = ExcelHelper()
@@ -2009,6 +2025,9 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 sheetTableStyles = SheetTableStyles.load(xlsxPath: local_xlsx_file_path,
                                                          sheetArchivePath: appd.loadedSheetArchivePath,
                                                          themeColors: appd.themeColors)
+                sheetConditionalFormats = SheetConditionalFormats.load(xlsxPath: local_xlsx_file_path,
+                                                                       sheetXML: appd.loadedSheetXML,
+                                                                       themeColors: appd.themeColors)
 
                 self.isExcel = true
             }
@@ -8104,6 +8123,20 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         return strip(saved.formula) == strip(formula) ? saved.value : nil
     }
 
+    // Re-evaluates conditional formatting against the current values (formula
+    // results from f_calculated, text without the CellText apostrophe).
+    func refreshConditionalFormats() {
+        guard !sheetConditionalFormats.isEmpty else {
+            if !cfLooks.isEmpty { cfLooks = [:] }
+            return
+        }
+        cfLooks = sheetConditionalFormats.evaluate(keys: location) { key in
+            if let k = self.fLocationIndex(for: key), k < self.f_calculated.count { return self.f_calculated[k] }
+            if let i = self.locationIndex(for: key), i < self.content.count { return CellText.toFile(self.content[i]) }
+            return ""
+        }
+    }
+
     private func recalculateSingleCell(index: Int, posKey: String) {
         guard index >= 0, index < content.count else { return }
         let raw = content[index]
@@ -8161,6 +8194,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             f_calculated.append(resultStr)
             invalidateFLocationIndexCache()
         }
+        refreshConditionalFormats()
     }
 
     @objc func calculatormode_update_main(isFullupdate: Bool = true){
@@ -8364,6 +8398,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         // content with another), which leaves stale key->index mappings and
         // makes cellForItemAt fall back to showing the raw "=..." text.
         invalidateFLocationIndexCache()
+        refreshConditionalFormats()
     }
     
     

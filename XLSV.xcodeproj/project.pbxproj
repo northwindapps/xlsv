@@ -98,6 +98,7 @@
 		C11CE5701A2B3C4D5E6F7091 /* SheetImageReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11CE5701A2B3C4D5E6F7090 /* SheetImageReader.swift */; };
 		D7AB1E570000000000000004 /* BuiltinTableStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7AB1E570000000000000003 /* BuiltinTableStyles.swift */; };
 		D7AB1E570000000000000002 /* SheetTableStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7AB1E570000000000000001 /* SheetTableStyles.swift */; };
+		D7AB1E570000000000000006 /* SheetConditionalFormats.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7AB1E570000000000000005 /* SheetConditionalFormats.swift */; };
 		D7171088DEDDB576E261E29F /* PendingXlsxChangeSet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9242191E789C6A0167404AD /* PendingXlsxChangeSet.swift */; };
 /* End PBXBuildFile section */
 
@@ -241,6 +242,7 @@
 		C11CE5701A2B3C4D5E6F7090 /* SheetImageReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetImageReader.swift; sourceTree = "<group>"; };
 		D7AB1E570000000000000003 /* BuiltinTableStyles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuiltinTableStyles.swift; sourceTree = "<group>"; };
 		D7AB1E570000000000000001 /* SheetTableStyles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetTableStyles.swift; sourceTree = "<group>"; };
+		D7AB1E570000000000000005 /* SheetConditionalFormats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetConditionalFormats.swift; sourceTree = "<group>"; };
 		E3A60D7E0A6F9F1EE0DE62F1 /* Pods_XLSV.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_XLSV.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		F3156E3FD5FC5086E4F2AEBA /* Pods-MultiDirectionCollectionView.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-MultiDirectionCollectionView.debug.xcconfig"; path = "Target Support Files/Pods-MultiDirectionCollectionView/Pods-MultiDirectionCollectionView.debug.xcconfig"; sourceTree = "<group>"; };
 		F810661D2EBD599071364769 /* RecoveredFilesViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecoveredFilesViewController.swift; sourceTree = "<group>"; };
@@ -396,6 +398,7 @@
 				C11CE5701A2B3C4D5E6F7090 /* SheetImageReader.swift */,
 				D7AB1E570000000000000003 /* BuiltinTableStyles.swift */,
 				D7AB1E570000000000000001 /* SheetTableStyles.swift */,
+				D7AB1E570000000000000005 /* SheetConditionalFormats.swift */,
 				A22DF6812B3C4D5E6F708192 /* PendingStyleChangeSet.swift */,
 				2BB3DD15300C8E2700040AA8 /* FileFillViewController.swift */,
 				2BEE077E2F8F92CF0074F7D1 /* PlaygroundViewController_ajustingAxiesScales.swift */,
@@ -732,6 +735,7 @@
 				C11CE5701A2B3C4D5E6F7091 /* SheetImageReader.swift in Sources */,
 				D7AB1E570000000000000004 /* BuiltinTableStyles.swift in Sources */,
 				D7AB1E570000000000000002 /* SheetTableStyles.swift in Sources */,
+				D7AB1E570000000000000006 /* SheetConditionalFormats.swift in Sources */,
 				B22DF6812B3C4D5E6F708193 /* PendingStyleChangeSet.swift in Sources */,
 				6AB0A813245B14E5007703C0 /* Unzipping.swift in Sources */,
 				6A1F5E192542D734002796C0 /* theme.swift in Sources */,

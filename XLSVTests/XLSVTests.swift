@@ -507,6 +507,8 @@ final class LibreOfficeCorpusTests: XCTestCase {
                 _ = service().testReadXMLSandBox(fp: file)
                 let tableStyles = SheetTableStyles.load(xlsxPath: file, sheetArchivePath: appd.loadedSheetArchivePath,
                                                         themeColors: appd.themeColors)
+                let condFormats = SheetConditionalFormats.load(xlsxPath: file, sheetXML: appd.loadedSheetXML,
+                                                               themeColors: appd.themeColors)
                 var result: [String: Any] = ["id": id, "file": file, "n": n, "seconds": seconds,
                                              "loadedSheetArchivePath": appd.loadedSheetArchivePath,
                                              "wentWrong": appd.wentWrong,
@@ -518,6 +520,14 @@ final class LibreOfficeCorpusTests: XCTestCase {
                     result["location"] = dict["location"] ?? []
                     // Table-style looks for the loaded cells, so the report can show which
                     // sheets got "Format as Table" colours (cells, filled, bold).
+                    // Conditional formatting: rules parsed / cells matched (formula cells are
+                    // evaluated on their "=..." text here, not their results).
+                    if !condFormats.isEmpty, let locs = dict["location"] as? [String],
+                       let vals = dict["content"] as? [String], locs.count == vals.count {
+                        let byKey = Dictionary(zip(locs, vals.map(CellText.toFile)), uniquingKeysWith: { a, _ in a })
+                        let looks = condFormats.evaluate(keys: locs) { byKey[$0] ?? "" }
+                        result["conditionalFormat"] = [condFormats.ruleCount, looks.count]
+                    }
                     if !tableStyles.isEmpty, let locs = dict["location"] as? [String] {
                         let looks = locs.compactMap { tableStyles.look(forKey: $0) }
                         result["tableStyle"] = [looks.count, looks.filter { $0.fill != nil }.count,
@@ -676,5 +686,104 @@ final class CellTextTests: XCTestCase {
         XCTAssertEqual(CellText.toFile("'=abc"), "=abc")
         XCTAssertEqual(CellText.toFile("'123"), "123")
         XCTAssertEqual(CellText.toFile("=A1+1"), "=A1+1")
+    }
+}
+
+// Conditional formatting (SheetConditionalFormats): rules from sheet XML, styles from <dxfs>.
+final class ConditionalFormatTests: XCTestCase {
+
+    private let theme = ["#FFFFFF", "#000000", "#E7E6E6", "#44546A", "#4472C4", "#ED7D31",
+                         "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47", "#0563C1", "#954F72"]
+
+    private func dxfs(_ xml: String) -> [StylesTableParser.Dxf] {
+        let p = StylesTableParser()
+        p.parse(Data("<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><dxfs>\(xml)</dxfs></styleSheet>".utf8))
+        return p.dxfs
+    }
+
+    private func sheet(_ cf: String) -> String {
+        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/>\(cf)</worksheet>"
+    }
+
+    private let red = "<dxf><font><b/><color rgb=\"FFFF0000\"/></font><fill><patternFill><bgColor rgb=\"FFFFC7CE\"/></patternFill></fill></dxf>"
+    private let green = "<dxf><fill><patternFill><bgColor theme=\"9\"/></patternFill></fill></dxf>"
+
+    func testCellIsGreaterThanAndBetweenWithPriorityAndStop() {
+        let cf = SheetConditionalFormats.parse(sheetXML: sheet("""
+        <conditionalFormatting sqref="B1:B5">\
+        <cfRule type="cellIs" dxfId="1" priority="2" operator="between"><formula>10</formula><formula>20</formula></cfRule>\
+        <cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan" stopIfTrue="1"><formula>15</formula></cfRule>\
+        </conditionalFormatting>
+        """), dxfs: dxfs(red + green), themeColors: theme)
+        let values = ["2,1": "5", "2,2": "12", "2,3": "18", "2,4": "30", "2,5": "abc"]
+        let looks = cf.evaluate(keys: Array(values.keys)) { values[$0] ?? "" }
+        XCTAssertNil(looks["2,1"])                                        // 5: neither
+        XCTAssertEqual(looks["2,2"]?.fill, "#70AD47")                     // 12: between only
+        XCTAssertEqual(looks["2,3"]?.fill, "#FFC7CE")                     // 18: >15 wins (priority 1), stops
+        XCTAssertEqual(looks["2,3"]?.fontColor, "#FF0000")
+        XCTAssertEqual(looks["2,3"]?.bold, true)
+        XCTAssertEqual(looks["2,4"]?.fill, "#FFC7CE")                     // 30
+        XCTAssertEqual(looks["2,5"]?.fill, "#FFC7CE")                     // text > any number, like Excel
+    }
+
+    func testCellIsTextAndRelativeReference() {
+        let cf = SheetConditionalFormats.parse(sheetXML: sheet("""
+        <conditionalFormatting sqref="A1:A3"><cfRule type="cellIs" dxfId="0" priority="1" operator="equal">\
+        <formula>"north"</formula></cfRule></conditionalFormatting>\
+        <conditionalFormatting sqref="C1:C3"><cfRule type="cellIs" dxfId="0" priority="2" operator="greaterThan">\
+        <formula>D1</formula></cfRule></conditionalFormatting>
+        """), dxfs: dxfs(red), themeColors: theme)
+        let values = ["1,1": "North", "1,2": "South", "3,1": "5", "4,1": "3", "3,2": "1", "4,2": "9", "3,3": "7"]
+        let looks = cf.evaluate(keys: ["1,1", "1,2", "3,1", "3,2", "3,3"]) { values[$0] ?? "" }
+        XCTAssertNotNil(looks["1,1"])           // case-insensitive text match
+        XCTAssertNil(looks["1,2"])
+        XCTAssertNotNil(looks["3,1"])           // 5 > D1 (3)
+        XCTAssertNil(looks["3,2"])              // 1 > D2 (9)? no
+        XCTAssertNotNil(looks["3,3"])           // 7 > D3 (blank = 0)
+    }
+
+    func testTextTopAverageDuplicates() {
+        let cf = SheetConditionalFormats.parse(sheetXML: sheet("""
+        <conditionalFormatting sqref="A1:A6"><cfRule type="containsText" dxfId="0" priority="1" operator="containsText" text="err"/></conditionalFormatting>\
+        <conditionalFormatting sqref="B1:B6"><cfRule type="top10" dxfId="0" priority="2" rank="2"/></conditionalFormatting>\
+        <conditionalFormatting sqref="C1:C6"><cfRule type="aboveAverage" dxfId="0" priority="3" aboveAverage="0"/></conditionalFormatting>\
+        <conditionalFormatting sqref="D1:D6"><cfRule type="duplicateValues" dxfId="0" priority="4"/></conditionalFormatting>
+        """), dxfs: dxfs(red), themeColors: theme)
+        var values = [String: String]()
+        for (r, v) in ["Terror", "fine", "ERRor"].enumerated() { values["1,\(r + 1)"] = v }
+        for (r, v) in ["1", "9", "4", "7"].enumerated() { values["2,\(r + 1)"] = v }
+        for (r, v) in ["1", "2", "3", "10"].enumerated() { values["3,\(r + 1)"] = v }   // avg 4
+        for (r, v) in ["a", "A", "b", "2", "2.0"].enumerated() { values["4,\(r + 1)"] = v }
+        let looks = cf.evaluate(keys: Array(values.keys)) { values[$0] ?? "" }
+        XCTAssertNotNil(looks["1,1"]); XCTAssertNil(looks["1,2"]); XCTAssertNotNil(looks["1,3"])
+        XCTAssertNil(looks["2,1"]); XCTAssertNotNil(looks["2,2"]); XCTAssertNil(looks["2,3"]); XCTAssertNotNil(looks["2,4"])
+        XCTAssertNotNil(looks["3,1"]); XCTAssertNotNil(looks["3,3"]); XCTAssertNil(looks["3,4"])
+        XCTAssertNotNil(looks["4,1"]); XCTAssertNotNil(looks["4,2"]); XCTAssertNil(looks["4,3"])
+        XCTAssertNotNil(looks["4,4"]); XCTAssertNotNil(looks["4,5"])   // 2 == 2.0
+    }
+
+    func testColorScaleInterpolatesAndIgnoresText() {
+        let cf = SheetConditionalFormats.parse(sheetXML: sheet("""
+        <conditionalFormatting sqref="A1:A4"><cfRule type="colorScale" priority="1"><colorScale>\
+        <cfvo type="min"/><cfvo type="max"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/>\
+        </colorScale></cfRule></conditionalFormatting>
+        """), dxfs: [], themeColors: theme)
+        let values = ["1,1": "0", "1,2": "50", "1,3": "100", "1,4": "n/a"]
+        let looks = cf.evaluate(keys: Array(values.keys)) { values[$0] ?? "" }
+        XCTAssertEqual(looks["1,1"]?.fill, "#000000")
+        XCTAssertEqual(looks["1,2"]?.fill, "#808080")
+        XCTAssertEqual(looks["1,3"]?.fill, "#FFFFFF")
+        XCTAssertNil(looks["1,4"])
+    }
+
+    func testExpressionAndExtLstRulesAreIgnored() {
+        let cf = SheetConditionalFormats.parse(sheetXML: sheet("""
+        <conditionalFormatting sqref="A1"><cfRule type="expression" dxfId="0" priority="1"><formula>$A1&gt;0</formula></cfRule></conditionalFormatting>\
+        <extLst><ext><x14:conditionalFormattings xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">\
+        <x14:conditionalFormatting><x14:cfRule type="cellIs" priority="2" operator="greaterThan"/></x14:conditionalFormatting>\
+        </x14:conditionalFormattings></ext></extLst>
+        """), dxfs: dxfs(red), themeColors: theme)
+        XCTAssertEqual(cf.ruleCount, 1)
+        XCTAssertTrue(cf.evaluate(keys: ["1,1"]) { _ in "5" }.isEmpty)
     }
 }

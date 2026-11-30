@@ -59,6 +59,8 @@ def main():
                 row["seconds"] = round(res.get("seconds", 0), 3)
                 if "tableStyle" in res:
                     row["tableStyle"] = res["tableStyle"]
+                if "conditionalFormat" in res:
+                    row["conditionalFormat"] = res["conditionalFormat"]
                 if res.get("noOutput"):
                     row["status"] = "no output (readExcel2 threw / bailed)"
                 else:
@@ -122,6 +124,11 @@ def main():
     if styled:
         lines.append("## Sheets with Excel table styles (loaded cells in a table / with table fill / bold)\n")
         lines += ["- %s (%s): %d / %d / %d" % ((r["id"], r["sheet"]) + tuple(r["tableStyle"])) for r in styled]
+        lines.append("")
+    cf = [r for r in rows if "conditionalFormat" in r]
+    if cf:
+        lines.append("## Sheets with conditional formatting (supported rules / cells matched)\n")
+        lines += ["- %s (%s): %d / %d" % ((r["id"], r["sheet"]) + tuple(r["conditionalFormat"])) for r in cf]
         lines.append("")
     slow = sorted((r for r in rows if r.get("seconds", 0) > 2), key=lambda r: -r["seconds"])[:10]
     if slow:
