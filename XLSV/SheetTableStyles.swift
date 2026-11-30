@@ -304,18 +304,20 @@ private struct ColorResolver {
     }
 
     /// A <color> element's attributes from a dxf.
+    /// Theme slot first, rgb as fallback -- see Service.testExtractStyle's themeFirstColor.
     func color(_ attrs: [String: String]) -> String? {
-        if let rgb = attrs["rgb"] { return tinter.hexColorString(fromARGB: rgb) }
-        if let t = attrs["theme"], let idx = Int(t) {
-            return theme(index: idx, tint: Double(attrs["tint"] ?? "0") ?? 0)
+        if let t = attrs["theme"], let idx = Int(t),
+           let c = theme(index: idx, tint: Double(attrs["tint"] ?? "0") ?? 0) {
+            return c
         }
+        if let rgb = attrs["rgb"] { return tinter.hexColorString(fromARGB: rgb) }
         return nil
     }
 }
 
 // MARK: - zip helpers
 
-private struct EntryLookup {
+struct EntryLookup {
     let archive: Archive
     private var byLowerPath = [String: String]()
 

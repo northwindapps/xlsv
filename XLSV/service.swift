@@ -215,6 +215,19 @@ class Service {
                     var borderBottomStyles = [String]()
                     var borderBottomColors = [String]()
                     var debugBorderColorLogCount = 0
+                    // A <color> may carry both theme= and rgb= (e.g. <color theme="1" rgb="FFFFFF"/>,
+                    // tdf113271). Excel and LibreOffice use the theme slot then; rgb is only the
+                    // fallback. Reading rgb first drew a whole sheet's text white on white.
+                    func themeFirstColor(_ el: XMLIndexer) -> String? {
+                        let attrs = el.element?.allAttributes
+                        if let themeStr = attrs?["theme"]?.text, let themeIdx = Int(themeStr),
+                           themeIdx >= 0, themeIdx < appd.themeColors.count, !appd.themeColors[themeIdx].isEmpty {
+                            let tint = Double(attrs?["tint"]?.text ?? "0") ?? 0
+                            return applyThemeTint(hex: appd.themeColors[themeIdx], tint: tint)
+                        }
+                        if let rgb = attrs?["rgb"]?.text { return hexColorString(fromARGB: rgb) }
+                        return nil
+                    }
                     func borderSideColor(_ sideElement: XMLIndexer) -> String {
                         guard let colorEl = sideElement.children.first(where: { $0.element?.name == "color" }) else {
                             if debugBorderColorLogCount < 15 {
@@ -224,22 +237,8 @@ class Service {
                             return ""
                         }
                         var result = ""
-                        if let rgb = colorEl.element?.allAttributes["rgb"]?.text {
-                            result = hexColorString(fromARGB: rgb) ?? ""
-                            if debugBorderColorLogCount < 15 {
-                                print("DEBUG-BORDERCOLOR rgb=\(rgb) -> \(result)")
-                                debugBorderColorLogCount += 1
-                            }
-                        } else if let themeStr = colorEl.element?.allAttributes["theme"]?.text,
-                                  let themeIdx = Int(themeStr),
-                                  themeIdx >= 0, themeIdx < appd.themeColors.count,
-                                  !appd.themeColors[themeIdx].isEmpty {
-                            let tint = Double(colorEl.element?.allAttributes["tint"]?.text ?? "0") ?? 0
-                            result = applyThemeTint(hex: appd.themeColors[themeIdx], tint: tint)
-                            if debugBorderColorLogCount < 15 {
-                                print("DEBUG-BORDERCOLOR theme=\(themeStr) tint=\(tint) themeColors[\(themeIdx)]=\(appd.themeColors[themeIdx]) -> \(result)")
-                                debugBorderColorLogCount += 1
-                            }
+                        if let resolved = themeFirstColor(colorEl) {
+                            result = resolved
                         } else if debugBorderColorLogCount < 15 {
                             print("DEBUG-BORDERCOLOR <color> present but neither rgb nor usable theme -- attrs=\(colorEl.element?.allAttributes.mapValues { $0.text } ?? [:])")
                             debugBorderColorLogCount += 1
@@ -338,15 +337,7 @@ class Service {
                                 case "sz":
                                     size = prop.element?.allAttributes["val"]?.text ?? ""
                                 case "color":
-                                    if let rgb = prop.element?.allAttributes["rgb"]?.text {
-                                        color = hexColorString(fromARGB: rgb) ?? ""
-                                    } else if let themeStr = prop.element?.allAttributes["theme"]?.text,
-                                              let themeIdx = Int(themeStr),
-                                              themeIdx >= 0, themeIdx < appd.themeColors.count,
-                                              !appd.themeColors[themeIdx].isEmpty {
-                                        let tint = Double(prop.element?.allAttributes["tint"]?.text ?? "0") ?? 0
-                                        color = applyThemeTint(hex: appd.themeColors[themeIdx], tint: tint)
-                                    }
+                                    color = themeFirstColor(prop) ?? ""
                                 case "b":
                                     bold = (prop.element?.allAttributes["val"]?.text ?? "1") != "0"
                                 case "i":
@@ -383,15 +374,7 @@ class Service {
                                 let patternType = patternFill.element?.allAttributes["patternType"]?.text ?? ""
                                 if patternType == "solid",
                                    let fgColor = patternFill.children.first(where: { $0.element?.name == "fgColor" }) {
-                                    if let rgb = fgColor.element?.allAttributes["rgb"]?.text {
-                                        color = hexColorString(fromARGB: rgb) ?? ""
-                                    } else if let themeStr = fgColor.element?.allAttributes["theme"]?.text,
-                                              let themeIdx = Int(themeStr),
-                                              themeIdx >= 0, themeIdx < appd.themeColors.count,
-                                              !appd.themeColors[themeIdx].isEmpty {
-                                        let tint = Double(fgColor.element?.allAttributes["tint"]?.text ?? "0") ?? 0
-                                        color = applyThemeTint(hex: appd.themeColors[themeIdx], tint: tint)
-                                    }
+                                    color = themeFirstColor(fgColor) ?? ""
                                 }
                             }
                             fillColors.append(color)
