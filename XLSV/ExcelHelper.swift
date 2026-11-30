@@ -1785,6 +1785,21 @@ struct XlsxWorkbookIndex {
 // can't disturb the workbook Spreadsheet / Form Fill mode has loaded.
 extension ExcelHelper {
     // Sheets in workbook (tab) order.
+    /// readExcel2 picks a sheet by file name ("sheet\(wsIndex).xml"), so a remembered
+    /// index from a previously open workbook (lastWsSheetIndex_vc/_ff) can point at a
+    /// part this file doesn't have -- which loaded an empty grid. Returns wsIndex when
+    /// it exists, else the first tab's sheetN number, else 1.
+    func validSheetIndex(_ wsIndex: Int, path: String) -> Int {
+        guard !path.isEmpty, path.lowercased().hasSuffix(".xlsx") else { return wsIndex }
+        let numbers: [Int] = xlsxSheetList(path: path).compactMap { sheet in
+            let name = (sheet.path as NSString).lastPathComponent
+            guard name.hasPrefix("sheet"), name.hasSuffix(".xml") else { return nil }
+            return Int(name.dropFirst(5).dropLast(4))
+        }
+        if numbers.isEmpty || numbers.contains(wsIndex) { return wsIndex }
+        return numbers.first ?? 1
+    }
+
     func xlsxSheetList(path: String) -> [(name: String, path: String)] {
         // XlsxWorkbookIndex, not CoreXLSX's parseWorkbooks: see its doc comment. It
         // also returns real tab order (CoreXLSX listed sheets in .rels order).

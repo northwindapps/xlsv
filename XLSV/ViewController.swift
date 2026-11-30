@@ -108,6 +108,11 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     // formula) survives a row/col insert-delete/clear/copy-paste intact.
     var cellFormulaXml = [String]()
 
+    // Excel "Format as Table" banding/header colours for the loaded sheet, set in
+    // loadExcelSheet once the theme is known. Applied underneath direct cell
+    // formatting -- see applyTableStyleLooks() and cellForItemAt's empty-cell path.
+    var sheetTableStyles = SheetTableStyles.empty
+
     // Resolved from cellStyleId + appd's style tables (populated by
     // Service.testExtractStyle) once per sheet load -- see resolveCellStyles().
     // Kept for a later xlsx export to re-emit close to the original formatting, and
@@ -752,6 +757,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
 
             if tcolor[i] != "black" || bgcolor[i] != "white" { debugNonDefaultColor += 1 }
         }
+        applyTableStyleLooks()
         applyPendingStyleOverlay()
         print("DEBUG-RESOLVE cells=\(cellStyleId.count) inBoundsStyleIndex=\(debugInBoundsHits) withNonDefaultColor=\(debugNonDefaultColor) withBorder=\(debugWithBorder) withAlign=\(debugWithAlign) withBold=\(debugWithBold) withItalic=\(debugWithItalic)")
     }
@@ -762,6 +768,43 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     // (patchJsonCacheAndRefresh), so without this, unsaved font/colour/size/
     // bold edits silently reverted in the grid until the next save. Re-applies
     // this sheet's pending edits on top so the preview matches what will be written.
+    // Table-style colours fill only what the cell doesn't set itself: background
+    // and border sides when its xf has none, font colour when its font uses the
+    // workbook default colour (fontId 0's), bold added on top.
+    private func applyTableStyleLooks() {
+        guard !sheetTableStyles.isEmpty else { return }
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        let defaultFontColor = appd.fontColors.first ?? ""
+        for i in 0..<location.count {
+            guard let look = sheetTableStyles.look(forKey: location[i]) else { continue }
+            var ownFill = false
+            var ownFontColor = false
+            if i < cellStyleId.count, let styleIdx = Int(cellStyleId[i]), styleIdx >= 0 {
+                if styleIdx < appd.xfFillIds.count {
+                    let f = appd.xfFillIds[styleIdx]
+                    ownFill = f >= 0 && f < appd.fillColors.count && !appd.fillColors[f].isEmpty
+                }
+                if styleIdx < appd.xfFontIds.count {
+                    let f = appd.xfFontIds[styleIdx]
+                    ownFontColor = f >= 0 && f < appd.fontColors.count
+                        && !appd.fontColors[f].isEmpty && appd.fontColors[f] != defaultFontColor
+                }
+            }
+            if !ownFill, let fill = look.fill, i < bgcolor.count { bgcolor[i] = fill }
+            if !ownFontColor, let color = look.fontColor, i < tcolor.count { tcolor[i] = color }
+            if look.bold, i < cellBold.count { cellBold[i] = "1" }
+            func fillSide(_ styles: inout [String], _ colors: inout [String], _ edge: TableBorderEdge?) {
+                guard let edge = edge, i < styles.count, i < colors.count, styles[i].isEmpty else { return }
+                styles[i] = edge.style
+                colors[i] = edge.color
+            }
+            fillSide(&cellBorderTopStyle, &cellBorderTopColor, look.top)
+            fillSide(&cellBorderBottomStyle, &cellBorderBottomColor, look.bottom)
+            fillSide(&cellBorderLeftStyle, &cellBorderLeftColor, look.left)
+            fillSide(&cellBorderRightStyle, &cellBorderRightColor, look.right)
+        }
+    }
+
     private func applyPendingStyleOverlay() {
         let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
         for (key, edit) in pendingStyleChanges.edits(forSheet: appd.wsSheetIndex) {
@@ -1215,8 +1258,9 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                     cell.label2?.minimumScaleFactor = 0.4
                     cell.label2?.numberOfLines = 1
                 }else {
-                    //normal cells
-                    cell.label2?.backgroundColor = UIColor.white
+                    //normal cells -- an empty cell inside an Excel table still shows its band colour
+                    let fill = sheetTableStyles.look(forKey: key)?.fill
+                    cell.label2?.backgroundColor = fill.map { namedCellColor($0, default: UIColor.white) } ?? UIColor.white
                     cell.label2?.textColor = UIColor.black
                 }
             }
@@ -1267,6 +1311,16 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                     top: edgeSpec(style: cellBorderTopStyle, color: cellBorderTopColor),
                     bottom: edgeSpec(style: cellBorderBottomStyle, color: cellBorderBottomColor)
                 )
+            } else if let look = sheetTableStyles.look(forKey: key) {
+                func tableEdge(_ edge: TableBorderEdge?) -> (width: CGFloat, color: UIColor)? {
+                    guard let edge = edge else { return nil }
+                    let width = borderWidth(forStyle: edge.style)
+                    guard width > 0 else { return nil }
+                    return (width, edge.color.isEmpty ? UIColor(white: 0.55, alpha: 1.0)
+                                                      : namedCellColor(edge.color, default: UIColor(white: 0.55, alpha: 1.0)))
+                }
+                cell.setEdgeBorders(left: tableEdge(look.left), right: tableEdge(look.right),
+                                    top: tableEdge(look.top), bottom: tableEdge(look.bottom))
             } else {
                 cell.setEdgeBorders(left: nil, right: nil, top: nil, bottom: nil)
             }
@@ -1915,6 +1969,9 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         // disk -- appd.wsSheetIndex itself is in-memory only and resets to 1 on a
         // fresh process, which is what caused the tab bar to snap back to sheet 1
         // after iOS silently killed a backgrounded instance of this app.
+        // A remembered tab from another workbook may not exist in this one.
+        let idx = ExcelHelper().validSheetIndex(idx, path: local_xlsx_file_path)
+        (UIApplication.shared.delegate as! AppDelegate).wsSheetIndex = idx
         UserDefaults.standard.set(idx, forKey: "lastWsSheetIndex_vc")
         do {
             let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
@@ -1922,6 +1979,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 self.isExcel = false
             }
             
+            sheetTableStyles = .empty
             if local_xlsx_file_path != "" {
                 print("yourExcelfile",local_xlsx_file_path)
                 let ehp = ExcelHelper()
@@ -1935,6 +1993,10 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 let __testReadXMLStart = CFAbsoluteTimeGetCurrent()
                 let notUsed = serviceInstance.testReadXMLSandBox(fp: local_xlsx_file_path.isEmpty ? "" : local_xlsx_file_path)
                 print(String(format: "PERF loadExcelSheet.testReadXMLSandBox: %.3fs", CFAbsoluteTimeGetCurrent() - __testReadXMLStart))
+                // After testReadXMLSandBox: table colours are theme references.
+                sheetTableStyles = SheetTableStyles.load(xlsxPath: local_xlsx_file_path,
+                                                         sheetArchivePath: appd.loadedSheetArchivePath,
+                                                         themeColors: appd.themeColors)
 
                 self.isExcel = true
             }

@@ -505,6 +505,8 @@ final class LibreOfficeCorpusTests: XCTestCase {
                 let appd = UIApplication.shared.delegate as! AppDelegate
                 _ = SheetImageReader.imageMap(xlsxPath: file, sheetArchivePath: appd.loadedSheetArchivePath)
                 _ = service().testReadXMLSandBox(fp: file)
+                let tableStyles = SheetTableStyles.load(xlsxPath: file, sheetArchivePath: appd.loadedSheetArchivePath,
+                                                        themeColors: appd.themeColors)
                 var result: [String: Any] = ["id": id, "file": file, "n": n, "seconds": seconds,
                                              "loadedSheetArchivePath": appd.loadedSheetArchivePath,
                                              "wentWrong": appd.wentWrong,
@@ -514,6 +516,13 @@ final class LibreOfficeCorpusTests: XCTestCase {
                    let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
                     result["content"] = dict["content"] ?? []
                     result["location"] = dict["location"] ?? []
+                    // Table-style looks for the loaded cells, so the report can show which
+                    // sheets got "Format as Table" colours (cells, filled, bold).
+                    if !tableStyles.isEmpty, let locs = dict["location"] as? [String] {
+                        let looks = locs.compactMap { tableStyles.look(forKey: $0) }
+                        result["tableStyle"] = [looks.count, looks.filter { $0.fill != nil }.count,
+                                                looks.filter { $0.bold }.count]
+                    }
                 } else {
                     result["noOutput"] = true
                     result["error"] = Self.diagnoseReadExcel2Failure(path: file)
@@ -539,3 +548,110 @@ final class LibreOfficeCorpusTests: XCTestCase {
     }
 }
 
+
+// Excel "Format as Table" colours (SheetTableStyles): built-in styles come from the
+// generated BuiltinTableStyles, custom ones from styles.xml <tableStyles>/<dxfs>.
+final class TableStyleTests: XCTestCase {
+
+    // Office 2013+ default theme, in appd.themeColors order (lt1, dk1, lt2, dk2, accent1..6, hlink, folHlink).
+    private let theme = ["#FFFFFF", "#000000", "#E7E6E6", "#44546A", "#4472C4", "#ED7D31",
+                         "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47", "#0563C1", "#954F72"]
+
+    private func makeXlsx(table: String, styles: String? = nil) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".xlsx")
+        let archive = try XCTUnwrap(Archive(url: url, accessMode: .create))
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+        var parts: [String: String] = [
+            "xl/worksheets/sheet1.xml": "<worksheet/>",
+            "xl/worksheets/_rels/sheet1.xml.rels": """
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\
+            <Relationship Id="rId1" Type="\(rel)table" Target="../tables/table1.xml"/>\
+            </Relationships>
+            """,
+            "xl/tables/table1.xml": table,
+        ]
+        if let styles = styles { parts["xl/styles.xml"] = styles }
+        for (path, text) in parts {
+            let data = Data(text.utf8)
+            try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(data.count)) { pos, size in
+                data.subdata(in: Int(pos)..<Int(pos) + size)
+            }
+        }
+        return url
+    }
+
+    private func tint(_ hex: String, _ t: Double) -> String {
+        Service(imp_sheetNumber: 0, imp_stringContents: [], imp_locations: [], imp_idx: [], imp_fileName: "", imp_formula: [])
+            .applyThemeTint(hex: hex, tint: t)
+    }
+
+    func testBuiltinMedium2HeaderStripesAndTotalRow() throws {
+        let url = try makeXlsx(table: """
+        <table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" \
+        displayName="T" ref="A1:C5" totalsRowCount="1"><tableStyleInfo name="TableStyleMedium2" \
+        showFirstColumn="0" showLastColumn="0" showRowStripes="1" showColumnStripes="0"/></table>
+        """)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let styles = SheetTableStyles.load(xlsxPath: url.path, sheetArchivePath: "xl/worksheets/sheet1.xml", themeColors: theme)
+        XCTAssertFalse(styles.isEmpty)
+
+        let header = try XCTUnwrap(styles.look(forKey: "1,1"))
+        XCTAssertEqual(header.fill, "#4472C4")
+        XCTAssertEqual(header.fontColor, "#FFFFFF")
+        XCTAssertTrue(header.bold)
+        XCTAssertEqual(header.top?.style, "thin")       // table's outer top edge
+
+        let band = try XCTUnwrap(styles.look(col: 2, row: 2)) // first body row -> firstRowStripe
+        XCTAssertEqual(band.fill, tint("#4472C4", 0.799982))
+        XCTAssertFalse(band.bold)
+        XCTAssertNil(band.top)                          // inner edge: drawn by the cell above
+        XCTAssertEqual(band.bottom?.style, "thin")      // wholeTable horizontal
+
+        XCTAssertNil(try XCTUnwrap(styles.look(col: 2, row: 3)).fill) // second stripe: no fill in Medium2
+
+        // Row 4's bottom is shared with the total row, whose double top line outranks the body's thin one.
+        XCTAssertEqual(styles.look(col: 1, row: 4)?.bottom?.style, "double")
+        XCTAssertTrue(try XCTUnwrap(styles.look(col: 1, row: 5)).bold)
+
+        XCTAssertNil(styles.look(col: 4, row: 1))       // outside the table
+        XCTAssertNil(styles.look(col: 1, row: 6))
+    }
+
+    func testCustomStyleFromStylesXmlBeatsBuiltinLookup() throws {
+        let url = try makeXlsx(table: """
+        <x:table xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ref="B2:C3">\
+        <x:tableStyleInfo name="Mine" showRowStripes="1"/></x:table>
+        """, styles: """
+        <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">\
+        <dxfs count="2"><dxf><font><b/><color rgb="FFFF0000"/></font>\
+        <fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill></dxf>\
+        <dxf><fill><patternFill><bgColor theme="4" tint="0.5"/></patternFill></fill>\
+        <border><bottom style="medium"><color rgb="FF0000FF"/></bottom></border></dxf></dxfs>\
+        <tableStyles count="1"><tableStyle name="Mine" pivot="0" count="2">\
+        <tableStyleElement type="headerRow" dxfId="0"/><tableStyleElement type="firstRowStripe" dxfId="1"/>\
+        </tableStyle></tableStyles></styleSheet>
+        """)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let styles = SheetTableStyles.load(xlsxPath: url.path, sheetArchivePath: "xl/worksheets/sheet1.xml", themeColors: theme)
+
+        let header = try XCTUnwrap(styles.look(forKey: "2,2"))
+        XCTAssertEqual(header.fill, "#00FF00")
+        XCTAssertEqual(header.fontColor, "#FF0000")
+        XCTAssertTrue(header.bold)
+
+        let body = try XCTUnwrap(styles.look(forKey: "3,3"))
+        XCTAssertEqual(body.fill, tint("#4472C4", 0.5))
+        XCTAssertEqual(body.bottom, TableBorderEdge(style: "medium", color: "#0000FF"))
+        XCTAssertNil(styles.look(forKey: "1,1"))
+    }
+
+    func testUnknownStyleNameAndNoTablesAreEmpty() throws {
+        let url = try makeXlsx(table: """
+        <table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ref="A1:B2">\
+        <tableStyleInfo name="NoSuchStyle"/></table>
+        """)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertTrue(SheetTableStyles.load(xlsxPath: url.path, sheetArchivePath: "xl/worksheets/sheet1.xml", themeColors: theme).isEmpty)
+        XCTAssertTrue(SheetTableStyles.load(xlsxPath: url.path, sheetArchivePath: "xl/worksheets/sheet9.xml", themeColors: theme).isEmpty)
+    }
+}
