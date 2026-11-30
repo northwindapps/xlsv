@@ -1074,7 +1074,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                     cell.label2?.font = cellFont(size: fl, bold: isBold, italic: isItalic, name: fontName)
                     cell.label2?.textAlignment = .right
                 }else{
-                    cell.label2?.text = notFunc
+                    cell.label2?.text = CellText.toFile(notFunc)
                     let fl: CGFloat = CGFloat((textsize[i] as NSString).doubleValue)
                     cell.label2?.font = cellFont(size: fl, bold: isBold, italic: isItalic, name: fontName)
                     cell.label2?.textAlignment = .left

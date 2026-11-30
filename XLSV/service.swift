@@ -734,7 +734,7 @@ class Service {
         } else if let ssIdx = sharedStringIndex {
             return "<c r=\"\(ref)\"\(styleAttr) t=\"s\"><v>\(ssIdx)</v></c>"
         } else {
-            return "<c r=\"\(ref)\"\(styleAttr) t=\"s\"><v>\(xmlEscapeText(content))</v></c>"
+            return "<c r=\"\(ref)\"\(styleAttr) t=\"s\"><v>\(xmlEscapeText(CellText.toFile(content)))</v></c>"
         }
     }
 
@@ -2556,7 +2556,9 @@ class Service {
                         } else {
                             //Value
                             //Txt
-                            let index = currentAry?.firstIndex(of: cell.content)
+                            // '=abc / 'text: the apostrophe is in-app only (see CellText)
+                            let fileText = CellText.toFile(cell.content)
+                            let index = currentAry?.firstIndex(of: fileText)
                             if ((index != nil)){
                             sheetXmlString += "<c r=\"\(cell.excelRef)\"\(styleAttr) t=\"s\"><v>\(index!)</v></c>"
                             }else{
@@ -2566,7 +2568,7 @@ class Service {
                                 else{
                                     // Text with no sharedStrings entry (e.g. an inline string
                                     // from openpyxl/pandas) -- write it inline rather than drop it.
-                                    sheetXmlString += "<c r=\"\(cell.excelRef)\"\(styleAttr) t=\"inlineStr\"><is><t xml:space=\"preserve\">\(xmlEscapeText(cell.content))</t></is></c>"
+                                    sheetXmlString += "<c r=\"\(cell.excelRef)\"\(styleAttr) t=\"inlineStr\"><is><t xml:space=\"preserve\">\(xmlEscapeText(fileText))</t></is></c>"
                                 }
                             }
                             
@@ -3109,12 +3111,13 @@ class Service {
                     let trimmed = edit.content.trimmingCharacters(in: .whitespacesAndNewlines)
                     let needsSharedString = !trimmed.isEmpty && !trimmed.hasPrefix("=") && Double(trimmed) == nil
                     if needsSharedString {
-                        if let existingIdx = sharedStringsList.firstIndex(of: edit.content) {
+                        let text = CellText.toFile(edit.content)   // '=abc -> =abc (see CellText)
+                        if let existingIdx = sharedStringsList.firstIndex(of: text) {
                             sharedStringIndex = existingIdx
                         } else {
                             sharedStringIndex = sharedStringsList.count
-                            sharedStringsList.append(edit.content)
-                            newSharedStringElements += "<si><t>\(xmlEscapeText(edit.content))</t></si>"
+                            sharedStringsList.append(text)
+                            newSharedStringElements += "<si><t>\(xmlEscapeText(text))</t></si>"
                         }
                     }
 

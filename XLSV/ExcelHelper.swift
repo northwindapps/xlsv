@@ -477,7 +477,7 @@ class ExcelHelper{
                                temp2Cursor += 1
                            }
                        }
-                       stringContent.append(contentsOf: aPlusbArray)
+                       stringContent.append(contentsOf: aPlusbArray.map(CellText.fromFile))
                        
                        
                        stringLocation.append(contentsOf: columnCStrings.compactMap { $0.reference.description })//A2
@@ -502,7 +502,8 @@ class ExcelHelper{
                            let valueContentTemp = columnCStrings[i].value ?? columnCStrings[i].inlineText
                            
                            if formulaContent == nil {
-                               formulaCheck.append(valueContentTemp!)
+                               // numbers never start with "=" or "'"; inline / t="str" text may
+                               formulaCheck.append(CellText.fromFile(valueContentTemp!))
                            }else{
                                let containsItem = excelFunctionsNotSupportedInXLSV.contains { formulaContent! == $0 }
                                if !containsItem{
@@ -1398,6 +1399,25 @@ class ExcelHelper{
 // ColumnReference directly -- their initializers are public) that readExcel2 needed
 // only trivial changes to switch over, with a fallback to CoreXLSX's own decoder if
 // the fast parse fails for any reason.
+
+/// Text cells vs formulas. In-app `content` marks a formula only by its leading "=",
+/// so text that itself starts with "=" (Excel: typed as '=abc, stored as plain text)
+/// would be evaluated as a formula. Such text is kept with Excel's own escape, a
+/// leading apostrophe: "=abc" in the file <-> "'=abc" in content. Text starting with
+/// an apostrophe gets one more, so the round trip is exact. The apostrophe is never
+/// shown in the grid and never written to the xlsx; the input bar shows it, as Excel's
+/// formula bar does, and typing '=abc / '123 enters text the same way as in Excel.
+enum CellText {
+    /// file text -> content
+    static func fromFile(_ text: String) -> String {
+        (text.hasPrefix("=") || text.hasPrefix("'")) ? "'" + text : text
+    }
+
+    /// content -> text for the grid and for the xlsx (drops one leading apostrophe)
+    static func toFile(_ content: String) -> String {
+        content.hasPrefix("'") ? String(content.dropFirst()) : content
+    }
+}
 
 struct FastCell {
     let reference: CellReference

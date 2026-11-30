@@ -9,6 +9,7 @@ can be diffed cell by cell:
   * inline string          -> concatenated <is><t> text, <rPh> excluded
   * formula with text      -> "=" + formula text  (readExcel2 prefixes "=")
   * anything else          -> raw <v> text (numbers/bools/errors unformatted)
+  * text starting with = or ' -> one extra leading apostrophe (CellText.fromFile)
   * cells with no value    -> omitted (readExcel2 emits "" for styled blanks; compare.py ignores "")
 
 Unlike readExcel2 it honours the spec's optional `r` attributes (implicit
@@ -144,6 +145,8 @@ def parse_sheet(data, sst):
                 continue
             if val == "":
                 continue
+            if not f and val[0] in "='":
+                val = "'" + val   # CellText.fromFile: text starting with = or ' gets an apostrophe
             cells[col_to_letters(col_no) + str(this_row)] = val
     return cells, no_ref_cells, implicit_rows
 

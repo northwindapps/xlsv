@@ -655,3 +655,26 @@ final class TableStyleTests: XCTestCase {
         XCTAssertTrue(SheetTableStyles.load(xlsxPath: url.path, sheetArchivePath: "xl/worksheets/sheet9.xml", themeColors: theme).isEmpty)
     }
 }
+
+// Text that starts with "=" must not become a formula (CellText).
+final class CellTextTests: XCTestCase {
+    func testRoundTrip() {
+        for text in ["=myData[#Headers]", "'quoted", "''", "plain", "123", "", "a=b"] {
+            XCTAssertEqual(CellText.toFile(CellText.fromFile(text)), text, text)
+        }
+    }
+
+    func testEscapedTextIsNotAFormula() {
+        XCTAssertEqual(CellText.fromFile("=SUM(A1)"), "'=SUM(A1)")
+        XCTAssertFalse(CellText.fromFile("=SUM(A1)").hasPrefix("="))
+        XCTAssertEqual(CellText.fromFile("plain"), "plain")
+        XCTAssertEqual(CellText.fromFile("'x"), "''x")
+    }
+
+    func testTypedApostropheEntersText() {
+        // Excel: typing '=abc or '123 enters the text "=abc" / "123".
+        XCTAssertEqual(CellText.toFile("'=abc"), "=abc")
+        XCTAssertEqual(CellText.toFile("'123"), "123")
+        XCTAssertEqual(CellText.toFile("=A1+1"), "=A1+1")
+    }
+}
