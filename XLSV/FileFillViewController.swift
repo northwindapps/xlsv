@@ -1237,7 +1237,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             let predifinedIds = [31]
             let ipstr = String(realRow(forDisplaySection: indexPath.section)) + "," + String(indexPath.row)
             let styleId = excelStyleLocationIndex(appd.excelStyleLocation, key: ipstr)
-            if (styleId != nil && (appd.excelStyleIdx[styleId!] != -1) && appd.cellXfs.count != 0 && appd.numFmtIds.count != 0 && appd.numFmts.count != 0 && appd.excelStyleIdx.count != 0){
+            if (styleId != nil && (appd.excelStyleIdx[styleId!] != -1) && appd.cellXfs.count != 0 && appd.numFmtIds.count != 0 && appd.excelStyleIdx.count != 0){
                 var c = 0
                 if appd.cellXfs.count <= appd.excelStyleIdx[styleId!] || appd.numFmtIds.count <= appd.excelStyleIdx[styleId!] {
                     return cell
@@ -1266,6 +1266,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                             
                             // Create a date formatter
                             let dateFormatter = DateFormatter()
+                            // The serial-day timestamp is UTC midnight; format it in UTC too, or west-of-UTC devices show the previous day.
+                            dateFormatter.timeZone = TimeZone(identifier: "UTC")
                             dateFormatter.dateFormat = "MM/dd/yyyy"
                             
                             // Convert Date to String
@@ -1284,6 +1286,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                             
                             // Create a date formatter
                             let dateFormatter = DateFormatter()
+                            // The serial-day timestamp is UTC midnight; format it in UTC too, or west-of-UTC devices show the previous day.
+                            dateFormatter.timeZone = TimeZone(identifier: "UTC")
                             dateFormatter.dateFormat = "yyyy/MM/dd"
                             
                             // Convert Date to String
@@ -1325,6 +1329,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                             
                             // Create a date formatter
                             let dateFormatter = DateFormatter()
+                            // The serial-day timestamp is UTC midnight; format it in UTC too, or west-of-UTC devices show the previous day.
+                            dateFormatter.timeZone = TimeZone(identifier: "UTC")
                             dateFormatter.dateFormat = "yyyy/MM/dd"
                             
                             // Convert Date to String
@@ -1343,6 +1349,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                             
                             // Create a date formatter
                             let dateFormatter = DateFormatter()
+                            // The serial-day timestamp is UTC midnight; format it in UTC too, or west-of-UTC devices show the previous day.
+                            dateFormatter.timeZone = TimeZone(identifier: "UTC")
                             dateFormatter.dateFormat = "yyyy/MM"
                             
                             // Convert Date to String
@@ -1361,6 +1369,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                             
                             // Create a date formatter
                             let dateFormatter = DateFormatter()
+                            // The serial-day timestamp is UTC midnight; format it in UTC too, or west-of-UTC devices show the previous day.
+                            dateFormatter.timeZone = TimeZone(identifier: "UTC")
                             dateFormatter.dateFormat = "MM/dd"
                             
                             // Convert Date to String
@@ -1380,6 +1390,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                             
                             // Create a date formatter
                             let dateFormatter = DateFormatter()
+                            // The serial-day timestamp is UTC midnight; format it in UTC too, or west-of-UTC devices show the previous day.
+                            dateFormatter.timeZone = TimeZone(identifier: "UTC")
                             dateFormatter.dateFormat = "d"
                             
                             // Convert Date to String
