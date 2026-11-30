@@ -14,9 +14,9 @@
 //  Supported: cellIs (constant / quoted text / single-cell reference operands),
 //  containsText, notContainsText, beginsWith, endsWith, containsBlanks,
 //  notContainsBlanks, containsErrors, notContainsErrors, top10, aboveAverage,
-//  duplicateValues, uniqueValues, colorScale.
-//  Not yet: expression (needs per-cell formula evaluation), dataBar, iconSet,
-//  timePeriod, and Excel 2010 rules stored in <extLst>.
+//  duplicateValues, uniqueValues, colorScale, expression.
+//  expression rules are evaluated per cell with ExcelFormula.
+//  Not yet: dataBar, iconSet, timePeriod, and Excel 2010 rules stored in <extLst>.
 //
 //  Only populated cells (the controller's location list) are evaluated, so a rule
 //  on A:A doesn't walk a million empty rows. Display-only: nothing is written back.
@@ -64,6 +64,9 @@ struct SheetConditionalFormats {
         for var rule in parser.rules {
             if let id = rule.dxfId, id >= 0, id < dxfs.count {
                 rule.style = dxfs[id].resolved(colors)
+            }
+            if rule.type == "expression", let f = rule.formulas.first {
+                rule.expression = try? ExcelFormulaParser.parse(f)
             }
             rules.append(rule)
         }
@@ -148,6 +151,7 @@ fileprivate struct CFRule {
     var stdDev = 0
     var stops = [ColorStop]()
     var style: ElementStyle?
+    var expression: ExcelNode?     // parsed once for type="expression"
 
     private var anchor: (col: Int, row: Int) { (ranges.first?.c0 ?? 1, ranges.first?.r0 ?? 1) }
 
@@ -210,8 +214,19 @@ fileprivate struct CFRule {
             return !trimmed.isEmpty && (stats.counts[RangeStats.normalized(trimmed)] ?? 0) > 1
         case "uniqueValues":
             return !trimmed.isEmpty && (stats.counts[RangeStats.normalized(trimmed)] ?? 0) == 1
+        case "expression":
+            // Written for the top-left cell of the first range; relative refs shift per cell.
+            guard let node = expression else { return false }
+            return withoutActuallyEscaping(valueAt) { valueAt in
+                var ctx = ExcelFormulaContext(cell: { c, r in ExcelValue.fromCell(valueAt("\(c),\(r)")) })
+                ctx.dc = col - anchor.col
+                ctx.dr = row - anchor.row
+                ctx.col = col
+                ctx.row = row
+                return ExcelFormula.evaluate(node, ctx).truthy ?? false
+            }
         default:
-            return false   // expression, dataBar, iconSet, timePeriod...
+            return false   // dataBar, iconSet, timePeriod...
         }
     }
 

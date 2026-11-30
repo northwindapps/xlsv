@@ -776,14 +776,114 @@ final class ConditionalFormatTests: XCTestCase {
         XCTAssertNil(looks["1,4"])
     }
 
-    func testExpressionAndExtLstRulesAreIgnored() {
+    func testExtLstRulesAreIgnored() {
         let cf = SheetConditionalFormats.parse(sheetXML: sheet("""
-        <conditionalFormatting sqref="A1"><cfRule type="expression" dxfId="0" priority="1"><formula>$A1&gt;0</formula></cfRule></conditionalFormatting>\
+        <conditionalFormatting sqref="A1"><cfRule type="dataBar" priority="1"/></conditionalFormatting>\
         <extLst><ext><x14:conditionalFormattings xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">\
         <x14:conditionalFormatting><x14:cfRule type="cellIs" priority="2" operator="greaterThan"/></x14:conditionalFormatting>\
         </x14:conditionalFormattings></ext></extLst>
         """), dxfs: dxfs(red), themeColors: theme)
         XCTAssertEqual(cf.ruleCount, 1)
         XCTAssertTrue(cf.evaluate(keys: ["1,1"]) { _ in "5" }.isEmpty)
+    }
+}
+
+
+// ExcelFormula: Excel value model, references, functions; and CF expression rules.
+final class ExcelFormulaTests: XCTestCase {
+
+    private func eval(_ f: String, _ cells: [String: String] = [:], col: Int = 1, row: Int = 1,
+                      dc: Int = 0, dr: Int = 0) -> ExcelValue {
+        var ctx = ExcelFormulaContext(cell: { c, r in ExcelValue.fromCell(cells["\(c),\(r)"] ?? "") })
+        ctx.col = col; ctx.row = row; ctx.dc = dc; ctx.dr = dr
+        ctx.today = ExcelDate.serial(year: 2026, month: 12, day: 1)
+        return ExcelFormula.evaluate(f, ctx)
+    }
+
+    func testOperatorsAndPrecedence() {
+        XCTAssertEqual(eval("1+2*3^2"), .number(19))
+        XCTAssertEqual(eval("-2^2"), .number(4))            // Excel: unary minus binds tighter
+        XCTAssertEqual(eval("50%*2"), .number(1))
+        XCTAssertEqual(eval("\"a\"&1+1"), .text("a2"))
+        XCTAssertEqual(eval("1/0"), .error("#DIV/0!"))
+        XCTAssertEqual(eval("\"x\"+1"), .error("#VALUE!"))
+    }
+
+    func testComparisonsFollowExcel() {
+        XCTAssertEqual(eval("\"abc\"=\"ABC\""), .bool(true))
+        XCTAssertEqual(eval("1<\"a\""), .bool(true))           // numbers < text
+        XCTAssertEqual(eval("\"z\"<TRUE"), .bool(true))        // text < booleans
+        XCTAssertEqual(eval("A1=0", [:]), .bool(true))           // blank = 0
+        XCTAssertEqual(eval("A1=\"\"", [:]), .bool(true))      // blank = ""
+        XCTAssertEqual(eval("A1=\"1\"", ["1,1": "1"]), .bool(false))
+    }
+
+    func testReferencesShiftUnlessAbsolute() {
+        let cells = ["1,1": "10", "1,3": "30", "2,1": "5", "2,3": "7"]
+        XCTAssertEqual(eval("A1", cells, dr: 2), .number(30))
+        XCTAssertEqual(eval("A$1", cells, dr: 2), .number(10))
+        XCTAssertEqual(eval("$A1", cells, dc: 1, dr: 2), .number(30))
+        XCTAssertEqual(eval("B1", cells, dc: -1), .number(10))
+        XCTAssertEqual(eval("SUM(A1:B3)", cells), .number(52))
+        XCTAssertEqual(eval("ROW()", col: 4, row: 9), .number(9))
+        XCTAssertEqual(eval("COLUMN(C5)"), .number(3))
+    }
+
+    func testLogicInformationAndText() {
+        XCTAssertEqual(eval("IF(AND(1,TRUE()),\"y\",\"n\")"), .text("y"))
+        XCTAssertEqual(eval("OR(FALSE,0)"), .bool(false))
+        XCTAssertEqual(eval("NOT(ISBLANK(A1))", ["1,1": "x"]), .bool(true))
+        XCTAssertEqual(eval("ISNUMBER(A1)", ["1,1": "x"]), .bool(false))
+        XCTAssertEqual(eval("ISEVEN(3+ROW())", row: 1), .bool(true))
+        XCTAssertEqual(eval("IFERROR(1/0,\"-\")"), .text("-"))
+        XCTAssertEqual(eval("NOT(ISERROR(SEARCH(\"abc\",A1)))", ["1,1": "xxABCxx"]), .bool(true))
+        XCTAssertEqual(eval("LEFT(\"  Fee\",3)=\"  F\""), .bool(true))
+        XCTAssertEqual(eval("MID(\"abcdef\",2,3)&LEN(\"xy\")"), .text("bcd2"))
+        XCTAssertEqual(eval("_xlfn.CONCAT(\"a\",1,TRUE)"), .text("a1TRUE"))
+        XCTAssertEqual(eval("#REF!=TRUE"), .error("#REF!"))
+        XCTAssertEqual(eval("NOSUCHFUNC(1)"), .error("#NAME?"))
+    }
+
+    func testCountIfAndRounding() {
+        let cells = ["1,1": "5", "1,2": "12", "1,3": "apple", "1,4": "Apricot", "1,5": "12"]
+        XCTAssertEqual(eval("COUNTIF(A1:A5,\">10\")", cells), .number(2))
+        XCTAssertEqual(eval("COUNTIF(A1:A5,\"ap*\")", cells), .number(2))
+        XCTAssertEqual(eval("COUNTIF(A1:A5,12)", cells), .number(2))
+        XCTAssertEqual(eval("ROUND(2.345,2)"), .number(2.35))
+        XCTAssertEqual(eval("ROUND(-2.5,0)"), .number(-3))
+        XCTAssertEqual(eval("MOD(-3,2)"), .number(1))
+    }
+
+    func testDates() {
+        XCTAssertEqual(eval("DATE(2026,12,1)"), .number(46357))
+        XCTAssertEqual(eval("TODAY()"), .number(46357))
+        XCTAssertEqual(eval("MONTH(DATE(2026,12,1))"), .number(12))
+        XCTAssertEqual(eval("DAY(EDATE(DATE(2026,1,31),1))"), .number(28))   // clamped to Feb
+        XCTAssertEqual(eval("MONTH(EDATE(DATE(2026,12,15),1))"), .number(1))
+        XCTAssertEqual(eval("WEEKDAY(DATE(2026,12,1))"), .number(3))           // Tuesday
+    }
+
+    func testConditionalFormatExpressionRule() {
+        let xml = """
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/>\
+        <conditionalFormatting sqref="A2:B4"><cfRule type="expression" dxfId="0" priority="1">\
+        <formula>$B2="North"</formula></cfRule></conditionalFormatting>\
+        <conditionalFormatting sqref="D1:D4"><cfRule type="expression" dxfId="0" priority="2">\
+        <formula>ISEVEN(ROW())</formula></cfRule></conditionalFormatting></worksheet>
+        """
+        let p = StylesTableParser()
+        p.parse(Data("<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><dxfs><dxf><fill><patternFill><bgColor rgb=\"FFFFFF00\"/></patternFill></fill></dxf></dxfs></styleSheet>".utf8))
+        let cf = SheetConditionalFormats.parse(sheetXML: xml, dxfs: p.dxfs, themeColors: [])
+        let cells = ["1,2": "a", "2,2": "North", "1,3": "b", "2,3": "south", "1,4": "c", "2,4": "NORTH",
+                     "4,1": "1", "4,2": "2", "4,3": "3", "4,4": "4"]
+        let looks = cf.evaluate(keys: Array(cells.keys)) { cells[$0] ?? "" }
+        XCTAssertEqual(looks["1,2"]?.fill, "#FFFF00")   // whole row highlighted via $B
+        XCTAssertEqual(looks["2,2"]?.fill, "#FFFF00")
+        XCTAssertNil(looks["1,3"])
+        XCTAssertNotNil(looks["1,4"])                   // case-insensitive "NORTH"
+        XCTAssertNil(looks["4,1"])
+        XCTAssertNotNil(looks["4,2"])                   // even rows
+        XCTAssertNil(looks["4,3"])
+        XCTAssertNotNil(looks["4,4"])
     }
 }
