@@ -1135,3 +1135,31 @@ final class JsonHandOffTests: XCTestCase {
         XCTAssertEqual(r.content[3], "new")
     }
 }
+
+// Imports now run testSandBox on the mode's working file (inside
+// importedExcel/), not on the picked file in Documents/. testSandBox clears
+// "<folder of fp>/importedExcel", so this must leave the other mode's working
+// file alone and unzip into the nested folder the loader reads.
+final class ImportSandBoxTests: XCTestCase {
+    func testSandBoxOnWorkingFileKeepsOtherModesFile() throws {
+        guard let src = ProcessInfo.processInfo.environment["XLSV_LOAD_BENCH_DIR"].flatMap({ dir in
+            (try? FileManager.default.contentsOfDirectory(atPath: dir))?.first { $0.hasSuffix(".xlsx") }.map { dir + "/" + $0 }
+        }) else { throw XCTSkip("XLSV_LOAD_BENCH_DIR not set") }
+
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("sandbox-\(UUID().uuidString)")
+        let working = root.appendingPathComponent("importedExcel")
+        try FileManager.default.createDirectory(at: working, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let spreadsheetFile = working.appendingPathComponent("initialXLSX.xlsx")
+        let formFillFile = working.appendingPathComponent("initialXLSX_ff.xlsx")
+        try FileManager.default.copyItem(atPath: src, toPath: spreadsheetFile.path)
+        try FileManager.default.copyItem(atPath: src, toPath: formFillFile.path)
+
+        _ = Service(imp_sheetNumber: 0, imp_stringContents: [], imp_locations: [], imp_idx: [], imp_fileName: "", imp_formula: []).testSandBox(fp: formFillFile.path)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: spreadsheetFile.path), "other mode's working file must survive")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: formFillFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: working.appendingPathComponent("importedExcel/xl/styles.xml").path),
+                      "unzips into the nested folder the loader reads")
+    }
+}

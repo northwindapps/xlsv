@@ -189,6 +189,7 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
                 
             //excel process
             print("excel file")
+            let __importStart = CFAbsoluteTimeGetCurrent()
             let pathDirectory = getRootDocumentsDirectory()
             
                         let fm = FileManager.default
@@ -227,6 +228,7 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
             }catch let error{
                 //dump(error)
             }
+            perfLog(String(format: "PERF xlsxImport.moveIntoDocuments: %.3fs", CFAbsoluteTimeGetCurrent() - __importStart))
         
             let path2 = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true)[0] as String
             let url2 = URL(fileURLWithPath: path2)
@@ -247,10 +249,23 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
             
             let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
             let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
-            let url = serviceInstance.testSandBox(fp: appd.imported_xlsx_file_path.isEmpty ? "" : appd.imported_xlsx_file_path)
-            
-            
+            // Move the picked file into place as this mode's working file FIRST,
+            // then run testSandBox on that working file. testSandBox clears and
+            // unzips into "<folder of fp>/importedExcel": called on the picked
+            // file while it still sat in Documents/, that folder was
+            // Documents/importedExcel itself -- it deleted BOTH modes' working
+            // files (initialXLSX.xlsx and initialXLSX_ff.xlsx) and unzipped into
+            // a spot nothing reads (~2.2s for a 1.5M-cell sheet on an iPad 7).
+            // On the working file it uses the nested importedExcel/importedExcel
+            // folder every load already uses, and only clears that.
+            let __replaceStart = CFAbsoluteTimeGetCurrent()
             replaceLocalFileWithImportedOne()
+            perfLog(String(format: "PERF xlsxImport.replaceLocalFile: %.3fs", CFAbsoluteTimeGetCurrent() - __replaceStart))
+
+            let __sandBoxStart = CFAbsoluteTimeGetCurrent()
+            let url = serviceInstance.testSandBox(fp: appd.imported_xlsx_file_path.isEmpty ? "" : appd.imported_xlsx_file_path)
+            perfLog(String(format: "PERF xlsxImport.testSandBox: %.3fs", CFAbsoluteTimeGetCurrent() - __sandBoxStart))
+            perfLog(String(format: "PERF xlsxImport.total (before the new screen's own load): %.3fs", CFAbsoluteTimeGetCurrent() - __importStart))
 
             print("end iCloudController")
 
@@ -267,15 +282,7 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
                 targetViewController.isExcel = isExcel
                 rootViewController = targetViewController
             }
-            if let appDelegate = UIApplication.shared.delegate as? AppDelegate,
-               let window = appDelegate.window {
-
-                UIView.transition(with: window, duration: 0.3, options: .transitionCrossDissolve, animations: {
-                    window.rootViewController = rootViewController
-                }, completion: nil)
-
-                window.makeKeyAndVisible()
-            }
+            swapWindowRoot(to: rootViewController)
             return
         }
                 
@@ -338,6 +345,9 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
         let isFromBackup = backupDir.map { currentfilePath.path.contains($0.path) } ?? false
 
         do {
+            // testSandBox used to create this folder before this ran; it now
+            // runs afterwards (see the xlsx branch of documentPicker).
+            try FileManager.default.createDirectory(at: destinationfilePath.deletingLastPathComponent(), withIntermediateDirectories: true)
             let fileManager = FileManager.default
             
             if isFromBackup {
@@ -439,6 +449,22 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
     }
     
     
+    // Same dismiss-then-swap as AppDelegate's open-URL handler and the July
+    // rootViewController-swap-leak fix: this screen sits in a presentation
+    // chain (Home -> Form Fill/Spreadsheet -> this), so tear that chain down
+    // explicitly before replacing the root. (A plain UIKit test on iOS 26 frees
+    // the chain even without this, so it's for consistency with the other swap
+    // sites, not a proven leak here.)
+    private func swapWindowRoot(to rootViewController: UIViewController) {
+        guard let appDelegate = UIApplication.shared.delegate as? AppDelegate,
+              let window = appDelegate.window else { return }
+        window.rootViewController?.dismiss(animated: false, completion: nil)
+        UIView.transition(with: window, duration: 0.3, options: .transitionCrossDissolve, animations: {
+            window.rootViewController = rootViewController
+        }, completion: nil)
+        window.makeKeyAndVisible()
+    }
+
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         //dismiss(animated: true, completion: nil)
         
@@ -452,6 +478,20 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
         
         let sheet1Json = ReadWriteJSON()
         sheet1Json.deleteJsonFile(title: "csv_sheet1")
+
+        // Cancel used to always go through LoadingViewController, which only
+        // ever opens Spreadsheet mode ("StartLine") -- so cancelling an import
+        // started from Form Fill landed in the wrong mode. Go back to Form Fill
+        // the same way a successful import does. (The Form Fill sheet itself was
+        // already cleared when the user confirmed the "data will be lost"
+        // alert before the picker opened, so it reloads empty/starter.)
+        if isFileFillMode {
+            let formFill = self.storyboard!.instantiateViewController(withIdentifier: "Filefill") as! FileFillViewController
+            formFill.isExcel = true
+            formFill.isCSV = false
+            swapWindowRoot(to: formFill)
+            return
+        }
         
         let targetViewController = self.storyboard!.instantiateViewController( withIdentifier: "LoadingViewController" )
         targetViewController.modalPresentationStyle = .fullScreen

@@ -424,9 +424,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         excelfilename = url.lastPathComponent
         imported_xlsx_file_path = stagedURL.path
 
-        let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "", imp_formula: [String]())
-        _ = serviceInstance.testSandBox(fp: stagedURL.path)
-
         let destinationFilePath = pathDirectory.appendingPathComponent("importedExcel").appendingPathComponent("initialXLSX_ff.xlsx")
         do {
             try FileManager.default.createDirectory(at: destinationFilePath.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -440,6 +437,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             print("Open-in xlsx: failed to finalize import: \(error)")
             return false
         }
+
+        // Run on the working file, not the staged copy in Documents/ -- see the
+        // matching comment in iCloudViewController's xlsx import: on the staged
+        // copy, testSandBox cleared Documents/importedExcel, deleting both
+        // modes' working files.
+        let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "", imp_formula: [String]())
+        _ = serviceInstance.testSandBox(fp: destinationFilePath.path)
 
         let storyboard = UIStoryboard(name: "Main", bundle: nil)
         let target = storyboard.instantiateViewController(withIdentifier: "Filefill") as! FileFillViewController
