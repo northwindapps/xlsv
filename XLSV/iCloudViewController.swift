@@ -105,7 +105,12 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
         // Dispose of any resources that can be recreated.
     }
     
+    // Set when the user picks a file; FileFillViewController logs the time from
+    // here to its viewDidLoad finishing and to it actually being on screen.
+    static var importPickedAt: CFAbsoluteTime?
+
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentAt url: URL) {
+        iCloudViewController.importPickedAt = CFAbsoluteTimeGetCurrent()
         let bkupFolder = ExcelHelper().getBackupDirectory()
         print("backup",bkupFolder)
         //https://www.hackingwithswift.com/example-code/system/how-to-read-the-contents-of-a-directory-using-filemanager
@@ -247,24 +252,17 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
             // objects before being thrown away.
             isExcel = true
             
-            let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
-            let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
-            // Move the picked file into place as this mode's working file FIRST,
-            // then run testSandBox on that working file. testSandBox clears and
-            // unzips into "<folder of fp>/importedExcel": called on the picked
-            // file while it still sat in Documents/, that folder was
-            // Documents/importedExcel itself -- it deleted BOTH modes' working
-            // files (initialXLSX.xlsx and initialXLSX_ff.xlsx) and unzipped into
-            // a spot nothing reads (~2.2s for a 1.5M-cell sheet on an iPad 7).
-            // On the working file it uses the nested importedExcel/importedExcel
-            // folder every load already uses, and only clears that.
+            // No Service.testSandBox here any more. It used to unzip the picked
+            // file, fill the style/theme tables, then re-zip every part (incl. the
+            // full sheet XML) into a copy nobody read -- ~2.2s for a 1.5M-cell
+            // sheet on an iPad 7. None of it survived: the new screen's
+            // loadExcelSheet runs readExcel2, which clears those tables first,
+            // then testReadXMLSandBox, which clears the same unzip folder and
+            // refills the tables from the working file. (Run on the picked file
+            // in Documents/, it also used to delete both modes' working files.)
             let __replaceStart = CFAbsoluteTimeGetCurrent()
             replaceLocalFileWithImportedOne()
             perfLog(String(format: "PERF xlsxImport.replaceLocalFile: %.3fs", CFAbsoluteTimeGetCurrent() - __replaceStart))
-
-            let __sandBoxStart = CFAbsoluteTimeGetCurrent()
-            let url = serviceInstance.testSandBox(fp: appd.imported_xlsx_file_path.isEmpty ? "" : appd.imported_xlsx_file_path)
-            perfLog(String(format: "PERF xlsxImport.testSandBox: %.3fs", CFAbsoluteTimeGetCurrent() - __sandBoxStart))
             perfLog(String(format: "PERF xlsxImport.total (before the new screen's own load): %.3fs", CFAbsoluteTimeGetCurrent() - __importStart))
 
             print("end iCloudController")
@@ -345,8 +343,8 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
         let isFromBackup = backupDir.map { currentfilePath.path.contains($0.path) } ?? false
 
         do {
-            // testSandBox used to create this folder before this ran; it now
-            // runs afterwards (see the xlsx branch of documentPicker).
+            // testSandBox used to create this folder before this ran; imports no
+            // longer call it (see the xlsx branch of documentPicker).
             try FileManager.default.createDirectory(at: destinationfilePath.deletingLastPathComponent(), withIntermediateDirectories: true)
             let fileManager = FileManager.default
             

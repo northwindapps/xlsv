@@ -2987,7 +2987,20 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         view.isUserInteractionEnabled = true
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if let picked = iCloudViewController.importPickedAt {
+            iCloudViewController.importPickedAt = nil
+            perfLog(String(format: "PERF xlsxImport.pickToOnScreen: %.3fs", CFAbsoluteTimeGetCurrent() - picked))
+        }
+    }
+
     override func viewDidLoad() {
+        defer {
+            if let picked = iCloudViewController.importPickedAt {
+                perfLog(String(format: "PERF xlsxImport.pickToViewDidLoadEnd: %.3fs", CFAbsoluteTimeGetCurrent() - picked))
+            }
+        }
         hiddenTextField.becomeFirstResponder()
         myCollectionView.layer.borderWidth = 1.0
         myCollectionView.layer.borderColor = UIColor.gray.cgColor

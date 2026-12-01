@@ -390,10 +390,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     //
     // Mirrors iCloudViewController.documentPicker(_:didPickDocumentAt:)'s xlsx
     // branch + replaceLocalFileWithImportedOne() (isFileFillMode branch):
-    // stage the incoming file, unzip it via Service.testSandBox (populates
-    // appd.themeColors/style tables -- still required even though readExcel2
-    // does its own independent parse later, same as every other import path
-    // in this app), then land it at importedExcel/initialXLSX_ff.xlsx.
+    // stage the incoming file, then land it at importedExcel/initialXLSX_ff.xlsx.
+    // (No Service.testSandBox: the style/theme tables it filled are cleared by
+    // readExcel2 and refilled by testReadXMLSandBox in the load that follows --
+    // see the matching comment in iCloudViewController's xlsx import.)
     // FileFillViewController's own viewDidLoad already loads from that
     // well-known default path whenever appd.imported_xlsx_file_path is empty,
     // so a freshly-instantiated FileFillViewController picks this up with no
@@ -437,13 +437,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             print("Open-in xlsx: failed to finalize import: \(error)")
             return false
         }
-
-        // Run on the working file, not the staged copy in Documents/ -- see the
-        // matching comment in iCloudViewController's xlsx import: on the staged
-        // copy, testSandBox cleared Documents/importedExcel, deleting both
-        // modes' working files.
-        let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "", imp_formula: [String]())
-        _ = serviceInstance.testSandBox(fp: destinationFilePath.path)
 
         let storyboard = UIStoryboard(name: "Main", bundle: nil)
         let target = storyboard.instantiateViewController(withIdentifier: "Filefill") as! FileFillViewController

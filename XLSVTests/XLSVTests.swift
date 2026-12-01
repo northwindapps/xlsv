@@ -1136,12 +1136,12 @@ final class JsonHandOffTests: XCTestCase {
     }
 }
 
-// Imports now run testSandBox on the mode's working file (inside
-// importedExcel/), not on the picked file in Documents/. testSandBox clears
-// "<folder of fp>/importedExcel", so this must leave the other mode's working
-// file alone and unzip into the nested folder the loader reads.
+// Imports no longer call Service.testSandBox; the only unzip on that path is
+// loadExcelSheet's testReadXMLSandBox on the mode's working file (inside
+// importedExcel/). It clears "<folder of fp>/importedExcel", so it must leave
+// the other mode's working file alone and unzip into the nested folder.
 final class ImportSandBoxTests: XCTestCase {
-    func testSandBoxOnWorkingFileKeepsOtherModesFile() throws {
+    func testLoadUnzipOnWorkingFileKeepsOtherModesFile() throws {
         guard let src = ProcessInfo.processInfo.environment["XLSV_LOAD_BENCH_DIR"].flatMap({ dir in
             (try? FileManager.default.contentsOfDirectory(atPath: dir))?.first { $0.hasSuffix(".xlsx") }.map { dir + "/" + $0 }
         }) else { throw XCTSkip("XLSV_LOAD_BENCH_DIR not set") }
@@ -1155,7 +1155,7 @@ final class ImportSandBoxTests: XCTestCase {
         try FileManager.default.copyItem(atPath: src, toPath: spreadsheetFile.path)
         try FileManager.default.copyItem(atPath: src, toPath: formFillFile.path)
 
-        _ = Service(imp_sheetNumber: 0, imp_stringContents: [], imp_locations: [], imp_idx: [], imp_fileName: "", imp_formula: []).testSandBox(fp: formFillFile.path)
+        _ = Service(imp_sheetNumber: 0, imp_stringContents: [], imp_locations: [], imp_idx: [], imp_fileName: "", imp_formula: []).testReadXMLSandBox(fp: formFillFile.path)
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: spreadsheetFile.path), "other mode's working file must survive")
         XCTAssertTrue(FileManager.default.fileExists(atPath: formFillFile.path))
