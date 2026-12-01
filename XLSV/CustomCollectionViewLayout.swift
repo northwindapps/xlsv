@@ -58,11 +58,16 @@ class CustomCollectionViewLayout: UICollectionViewLayout {
     // materializing interior (non-header) cell attributes and switches
     // layoutAttributesForItem(at:)/layoutAttributesForElements(in:) over to
     // computing them on demand instead -- see interiorCellAttributes(row:col:)
-    // and the lazy branch in layoutAttributesForElements. Comfortably above
-    // the default empty grid (DEFAULT_ROW_NUMBER=1001 * DEFAULT_COLUMN_NUMBER=201
-    // = 201,201) and any ordinary user file, so normal usage stays on the
-    // original, already-verified eager path with zero behavior change.
-    private let lazyInteriorCellsThreshold = 1_000_000
+    // and the lazy branch in layoutAttributesForElements.
+    //
+    // Was 1_000_000, which left the default empty grid (1001*201 = 201,201)
+    // and every ordinary file on the eager path. Combined with
+    // shouldInvalidateLayout always returning true, that path scanned every
+    // one of those ~201k attributes in layoutAttributesForElements on EVERY
+    // scroll frame (plus moved all r row headers in prepare()), which is what
+    // made ordinary sheets feel sluggish to scroll on iPad. 0 = always lazy;
+    // the eager path is kept only as dead-simple fallback code.
+    private let lazyInteriorCellsThreshold = 0
     private var lazyInteriorCells = false
 
     private struct MergeSpan {
@@ -75,6 +80,12 @@ class CustomCollectionViewLayout: UICollectionViewLayout {
     // already-verified behavior. Keyed by IndexPath(item: col, section: row)
     // of the merge's anchor cell.
     private var mergedAnchors: [IndexPath: MergeSpan] = [:]
+    // Full expanded frame of every merge anchor (lazy path only). The
+    // visible-row/col window in layoutAttributesForElements only reaches
+    // `pad` rows/cols past the viewport edge, so a merge taller/wider than
+    // that whose anchor has scrolled off would otherwise vanish while part of
+    // it is still on screen. Merge count is small, so a linear pass is cheap.
+    private var mergedAnchorFrames: [(indexPath: IndexPath, frame: CGRect)] = []
 
     override var collectionViewContentSize : CGSize {
 
@@ -413,6 +424,7 @@ class CustomCollectionViewLayout: UICollectionViewLayout {
             // xPOS/yPOS/each_width/each_height (already O(r+c), computed above)
             // plus mergedAnchors (computed below, O(merge count)).
             mergedAnchors.removeAll(keepingCapacity: true)
+            mergedAnchorFrames.removeAll(keepingCapacity: true)
             // Merge-cell frame math assumes row/col numbers are contiguous;
             // once a row filter compacts the grid a merge span may include
             // hidden rows, so merges are simply not rendered while filtering
@@ -431,6 +443,7 @@ class CustomCollectionViewLayout: UICollectionViewLayout {
                     let cellIndex = IndexPath(item: startCol, section: startRow)
                     if mergedAnchors[cellIndex] == nil {
                         mergedAnchors[cellIndex] = MergeSpan(endCol: endCol, endRow: endRow)
+                        mergedAnchorFrames.append((cellIndex, interiorCellAttributes(row: startRow, col: startCol).frame))
                     }
                 }
             }
@@ -632,6 +645,19 @@ class CustomCollectionViewLayout: UICollectionViewLayout {
                         }
                     }
                 }
+
+                // Merges whose anchor lies outside the row/col window above but
+                // whose expanded frame still reaches into `rect` (see
+                // mergedAnchorFrames). rows/cols are contiguous ascending runs,
+                // so a first/last bounds check tells whether the loop above
+                // already emitted the anchor.
+                let rowLo = rows.first ?? Int.max, rowHi = rows.last ?? Int.min
+                let colLo = cols.first ?? Int.max, colHi = cols.last ?? Int.min
+                for merge in mergedAnchorFrames where rect.intersects(merge.frame) {
+                    let row = merge.indexPath.section, col = merge.indexPath.item
+                    if row >= rowLo && row <= rowHi && col >= colLo && col <= colHi { continue }
+                    attributesInRect.append(interiorCellAttributes(row: row, col: col))
+                }
             }
         } else {
             for cellAttributes in cellAttrsDictionary.values {
@@ -668,6 +694,12 @@ class CustomCollectionViewLayout: UICollectionViewLayout {
 
     func resetCellAttrsDictionaryItemZindex(){
         for (key, cellAttributes) in cellAttrsDictionary {
+            // Header row/column must keep their zIndex (3-5) so they stay
+            // pinned above ordinary cells (1) and merges (2) -- on the lazy
+            // path the dictionary holds nothing but headers, and the prepare()
+            // that follows this call often takes the headers-only fast path,
+            // which never rebuilds them.
+            if key.section == 0 || key.item == 0 { continue }
             cellAttributes.zIndex = 0
             cellAttrsDictionary[key] = cellAttributes
         }

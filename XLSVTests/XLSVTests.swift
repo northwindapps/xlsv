@@ -787,3 +787,67 @@ final class ConditionalFormatTests: XCTestCase {
         XCTAssertTrue(cf.evaluate(keys: ["1,1"]) { _ in "5" }.isEmpty)
     }
 }
+
+final class LayoutScrollTests: XCTestCase {
+
+    // MARK: - CustomCollectionViewLayout scroll cost
+
+    // Drives the real layout the way UIKit does while scrolling (bounds change
+    // -> prepare() -> layoutAttributesForElements(in: visible rect)) on an
+    // iPad-sized viewport over the default 1001x201 grid, and reports the
+    // per-frame cost. Prints rather than asserts a time so it never flakes.
+    private func makeScrollLayout() -> (CustomCollectionViewLayout, UICollectionView) {
+        let layout = CustomCollectionViewLayout()
+        let cv = UICollectionView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768), collectionViewLayout: layout)
+        let appd = UIApplication.shared.delegate as! AppDelegate
+        appd.collectionViewCellSizeChanged = 1
+        layout.prepare()
+        _ = cv
+        return (layout, cv)
+    }
+
+    func testLayoutScrollFrameCost() {
+        let (layout, cv) = makeScrollLayout()
+        let frames = 240
+        var returned = 0
+        let start = CFAbsoluteTimeGetCurrent()
+        for f in 0..<frames {
+            cv.contentOffset = CGPoint(x: CGFloat(f) * 7, y: CGFloat(f) * 40)
+            layout.prepare()
+            returned = layout.layoutAttributesForElements(in: cv.bounds)?.count ?? 0
+        }
+        let perFrameMs = (CFAbsoluteTimeGetCurrent() - start) * 1000 / Double(frames)
+        print(String(format: "PERF layout scroll frame: %.3f ms/frame, %d attrs/frame", perFrameMs, returned))
+        XCTAssertGreaterThan(returned, 0)
+    }
+
+    func testLayoutKeepsTallMergeWhoseAnchorScrolledOff() {
+        let appd = UIApplication.shared.delegate as! AppDelegate
+        let savedStart = appd.diff_start_index, savedEnd = appd.diff_end_index
+        defer { appd.diff_start_index = savedStart; appd.diff_end_index = savedEnd }
+        // B2:B300 -- far taller than the viewport + the 5-row pad.
+        appd.diff_start_index = ["B2"]
+        appd.diff_end_index = ["B300"]
+        let (layout, cv) = makeScrollLayout()
+        cv.contentOffset = CGPoint(x: 0, y: 3000)
+        layout.prepare()
+        let attrs = layout.layoutAttributesForElements(in: cv.bounds) ?? []
+        let anchor = attrs.first { $0.indexPath == IndexPath(item: 2, section: 2) }
+        XCTAssertNotNil(anchor, "merge anchor must be returned while its body is on screen")
+        XCTAssertEqual(anchor?.zIndex, 2)
+        XCTAssertEqual(attrs.filter { $0.indexPath == IndexPath(item: 2, section: 2) }.count, 1)
+    }
+
+    func testLayoutHeadersKeepZIndexAfterReset() {
+        let (layout, cv) = makeScrollLayout()
+        layout.resetCellAttrsDictionaryItemZindex()
+        cv.contentOffset = CGPoint(x: 0, y: 400)
+        layout.prepare()
+        let attrs = layout.layoutAttributesForElements(in: cv.bounds) ?? []
+        let interior = attrs.filter { $0.indexPath.section > 0 && $0.indexPath.item > 0 }
+        let headers = attrs.filter { $0.indexPath.section == 0 || $0.indexPath.item == 0 }
+        XCTAssertFalse(interior.isEmpty)
+        XCTAssertFalse(headers.isEmpty)
+        XCTAssertGreaterThan(headers.map(\.zIndex).min()!, interior.map(\.zIndex).max()!)
+    }
+}
