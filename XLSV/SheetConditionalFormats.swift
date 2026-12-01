@@ -45,7 +45,7 @@ struct SheetConditionalFormats {
     // MARK: - loading
 
     static func load(xlsxPath: String, sheetXML: String, themeColors: [String]) -> SheetConditionalFormats {
-        guard !sheetXML.isEmpty, sheetXML.contains("conditionalFormatting") else { return .empty }
+        guard !sheetXML.isEmpty, mentionsConditionalFormatting(sheetXML) else { return .empty }
         var dxfs = [StylesTableParser.Dxf]()
         if !xlsxPath.isEmpty, let archive = Archive(url: URL(fileURLWithPath: xlsxPath), accessMode: .read),
            let stylesData = EntryLookup(archive: archive).data("xl/styles.xml") {
@@ -54,6 +54,20 @@ struct SheetConditionalFormats {
             dxfs = parser.dxfs
         }
         return parse(sheetXML: sheetXML, dxfs: dxfs, themeColors: themeColors)
+    }
+
+    // Same answer as sheetXML.contains("conditionalFormatting"), but a raw
+    // byte search: Foundation's contains took ~2.9s on a 64MB sheet on an
+    // iPad 7, on every open of a sheet without conditional formatting.
+    static func mentionsConditionalFormatting(_ sheetXML: String) -> Bool {
+        let needle = Array("conditionalFormatting".utf8)
+        if let found = sheetXML.utf8.withContiguousStorageIfAvailable({ buf -> Bool in
+            guard let base = buf.baseAddress else { return false }
+            return memmem(base, buf.count, needle, needle.count) != nil
+        }) {
+            return found
+        }
+        return sheetXML.contains("conditionalFormatting")
     }
 
     static func parse(sheetXML: String, dxfs: [StylesTableParser.Dxf], themeColors: [String]) -> SheetConditionalFormats {

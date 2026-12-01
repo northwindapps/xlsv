@@ -109,6 +109,12 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
     // here to its viewDidLoad finishing and to it actually being on screen.
     static var importPickedAt: CFAbsoluteTime?
 
+    // Timeline mark relative to importPickedAt; no-op outside an import.
+    static func importMark(_ label: String) {
+        guard let picked = importPickedAt else { return }
+        perfLog(String(format: "PERF importTimeline %@: %.3fs since pick", label, CFAbsoluteTimeGetCurrent() - picked))
+    }
+
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentAt url: URL) {
         iCloudViewController.importPickedAt = CFAbsoluteTimeGetCurrent()
         let bkupFolder = ExcelHelper().getBackupDirectory()
@@ -447,19 +453,26 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
     }
     
     
-    // Same dismiss-then-swap as AppDelegate's open-URL handler and the July
-    // rootViewController-swap-leak fix: this screen sits in a presentation
-    // chain (Home -> Form Fill/Spreadsheet -> this), so tear that chain down
-    // explicitly before replacing the root. (A plain UIKit test on iOS 26 frees
-    // the chain even without this, so it's for consistency with the other swap
-    // sites, not a proven leak here.)
+    // Swap the window's root to the new screen, then tear down the old
+    // presentation chain (Home -> Form Fill/Spreadsheet -> this) -- the July
+    // rootViewController-swap-leak fix's dismiss, done AFTER the swap. Dismissing
+    // first made the cross-fade start from a snapshot of the bare Home screen:
+    // the new screen's viewDidLoad (the whole sheet load, ~15s for a big file)
+    // runs inside the animation block, so the frozen spinner stayed up, then
+    // Home flashed before the table faded in. Swapping first fades straight
+    // from the spinner to the table.
     private func swapWindowRoot(to rootViewController: UIViewController) {
         guard let appDelegate = UIApplication.shared.delegate as? AppDelegate,
               let window = appDelegate.window else { return }
-        window.rootViewController?.dismiss(animated: false, completion: nil)
+        iCloudViewController.importMark("swap.begin")
+        let previousRoot = window.rootViewController
         UIView.transition(with: window, duration: 0.3, options: .transitionCrossDissolve, animations: {
             window.rootViewController = rootViewController
-        }, completion: nil)
+        }, completion: { _ in
+            previousRoot?.dismiss(animated: false, completion: nil)
+            iCloudViewController.importMark("swap.transitionDone")
+        })
+        iCloudViewController.importMark("swap.afterRootSet")
         window.makeKeyAndVisible()
     }
 

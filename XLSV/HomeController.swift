@@ -16,6 +16,7 @@ class HomeController: UIViewController {
     // Safe to remove once the fix is confirmed on-device.
     deinit {
         print("DEINIT HomeController \(ObjectIdentifier(self))")
+        iCloudViewController.importMark("home.deinit")
     }
 
     // Tapping a mode button below synchronously runs that mode's viewDidLoad

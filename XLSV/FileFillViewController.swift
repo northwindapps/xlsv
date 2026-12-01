@@ -24,6 +24,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     // Safe to remove once the fix is confirmed on-device.
     deinit {
         print("DEINIT FileFillViewController \(ObjectIdentifier(self))")
+        iCloudViewController.importMark("oldFormFill.deinit")
     }
 
     @IBOutlet weak var bannerview: BannerView!
@@ -382,6 +383,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     }
     
     override func viewDidLayoutSubviews() {
+        iCloudViewController.importMark("ff.viewDidLayoutSubviews")
         super.viewDidLayoutSubviews()
         myCollectionView.collectionViewLayout.invalidateLayout()
     }
@@ -1890,6 +1892,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     }
 
     func loadExcelSheet(idx: Int, clearUndo: Bool = true, completion: (() -> Void)? = nil) {
+        iCloudViewController.importMark("ff.loadExcelSheet.start")
+        defer { iCloudViewController.importMark("ff.loadExcelSheet.end") }
         // Any full reload except the one right after a cell edit may move
         // cells around (sheet switch, row/col ops, file open) -- see CellEditUndoStack.
         if clearUndo {
@@ -1933,12 +1937,16 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                 let notUsed = serviceInstance.testReadXMLSandBox(fp: appd.imported_xlsx_file_path.isEmpty ? "" : appd.imported_xlsx_file_path)
                 print(String(format: "PERF loadExcelSheet.testReadXMLSandBox: %.3fs", CFAbsoluteTimeGetCurrent() - __testReadXMLStart))
                 // After testReadXMLSandBox: table colours are theme references.
+                let __tableStylesStart = CFAbsoluteTimeGetCurrent()
                 sheetTableStyles = SheetTableStyles.load(xlsxPath: appd.imported_xlsx_file_path,
                                                          sheetArchivePath: appd.loadedSheetArchivePath,
                                                          themeColors: appd.themeColors)
+                perfLog(String(format: "PERF loadExcelSheet.sheetTableStyles: %.3fs", CFAbsoluteTimeGetCurrent() - __tableStylesStart))
+                let __cfStart = CFAbsoluteTimeGetCurrent()
                 sheetConditionalFormats = SheetConditionalFormats.load(xlsxPath: appd.imported_xlsx_file_path,
                                                                        sheetXML: appd.loadedSheetXML,
                                                                        themeColors: appd.themeColors)
+                perfLog(String(format: "PERF loadExcelSheet.sheetConditionalFormats: %.3fs", CFAbsoluteTimeGetCurrent() - __cfStart))
 
                 self.isExcel = true
             }
@@ -2006,6 +2014,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             print(String(format: "PERF loadExcelSheet.resolveCellStyles: %.3fs", CFAbsoluteTimeGetCurrent() - __resolveCellStylesStart))
 
 
+            let __tabsAndColumnsStart = CFAbsoluteTimeGetCurrent()
             localFileNames = appd.sheetNames //sheet1,sheet2
             FileCollectionView.reloadData()
             FileCollectionView.isHidden = isCSV
@@ -2017,6 +2026,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                 let letters = getExcelColumnName(columnNumber: idx)
                 columnNames.append(letters)
             }
+            perfLog(String(format: "PERF loadExcelSheet.tabsAndColumnNames: %.3fs (COLUMNSIZE=%d)", CFAbsoluteTimeGetCurrent() - __tabsAndColumnsStart, COLUMNSIZE))
 
             //Finally calculate -- CSV data has no formulas (=SUM(...) etc.), so
             // there's nothing for the formula-dependency-graph pass to find; skip
@@ -2031,7 +2041,9 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             // Must run after calculatormode_update_main above, not before --
             // otherwise its whole-sheet recompute (driven by what readExcel2 just
             // read off disk) would immediately overwrite the reapplied values.
+            let __reapplyStart = CFAbsoluteTimeGetCurrent()
             reapplyPendingXlsxChanges(forSheet: idx)
+            perfLog(String(format: "PERF loadExcelSheet.reapplyPendingXlsxChanges: %.3fs", CFAbsoluteTimeGetCurrent() - __reapplyStart))
 
             // An active filter's conditions (columnFilters) carry over across
             // a sheet switch, but filteredOutRows/appd.visibleRows were
@@ -2987,8 +2999,16 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         view.isUserInteractionEnabled = true
     }
 
+    // True only for the Form Fill screen created by an import, so the old
+    // Form Fill (briefly revealed as the import screen goes away) doesn't
+    // stop the import timer early.
+    private var isImportTarget = false
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        guard isImportTarget else { return }
+        isImportTarget = false
+        iCloudViewController.importMark("ff.viewDidAppear")
         if let picked = iCloudViewController.importPickedAt {
             iCloudViewController.importPickedAt = nil
             perfLog(String(format: "PERF xlsxImport.pickToOnScreen: %.3fs", CFAbsoluteTimeGetCurrent() - picked))
@@ -2996,6 +3016,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     }
 
     override func viewDidLoad() {
+        isImportTarget = iCloudViewController.importPickedAt != nil
+        iCloudViewController.importMark("ff.viewDidLoad.start")
         defer {
             if let picked = iCloudViewController.importPickedAt {
                 perfLog(String(format: "PERF xlsxImport.pickToViewDidLoadEnd: %.3fs", CFAbsoluteTimeGetCurrent() - picked))

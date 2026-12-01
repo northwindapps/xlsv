@@ -1163,3 +1163,16 @@ final class ImportSandBoxTests: XCTestCase {
                       "unzips into the nested folder the loader reads")
     }
 }
+
+final class ConditionalFormatScanTests: XCTestCase {
+    func testByteSearchMatchesContains() {
+        let samples = [
+            "", "<worksheet/>", "<conditionalFormatting sqref=\"A1\"/>",
+            "<x:conditionalFormatting>", "conditionalformatting", "日本語<conditionalFormatting>",
+            String(repeating: "<c r=\"A1\"><v>1</v></c>", count: 10_000) + "<conditionalFormatting/>",
+        ]
+        for s in samples {
+            XCTAssertEqual(SheetConditionalFormats.mentionsConditionalFormatting(s), s.contains("conditionalFormatting"), s.prefix(40).description)
+        }
+    }
+}
