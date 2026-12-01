@@ -851,3 +851,287 @@ final class LayoutScrollTests: XCTestCase {
         XCTAssertGreaterThan(headers.map(\.zIndex).min()!, interior.map(\.zIndex).max()!)
     }
 }
+
+// Opens xlsx files through the real ViewController path (viewDidLoad ->
+// loadExcelSheet) and reports wall time for the load and the first rendered
+// layout pass. loadExcelSheet's own PERF stage lines print alongside.
+// Files come from the TEST_RUNNER_XLSV_LOAD_BENCH_DIR environment variable
+// (xcodebuild strips the TEST_RUNNER_ prefix); skipped when it's unset.
+final class LoadPipelineBenchTests: XCTestCase {
+
+    // Byte scanner vs XMLParser on the same sheet XML (both paths of
+    // FastWorksheetParser). Run in a Release build for meaningful numbers.
+    func testWorksheetParserSpeed() throws {
+        guard let dir = ProcessInfo.processInfo.environment["XLSV_LOAD_BENCH_DIR"] else {
+            throw XCTSkip("XLSV_LOAD_BENCH_DIR not set")
+        }
+        for name in try FileManager.default.contentsOfDirectory(atPath: dir).filter({ $0.hasSuffix(".xlsx") }).sorted() {
+            guard let archive = Archive(url: URL(fileURLWithPath: dir).appendingPathComponent(name), accessMode: .read),
+                  let entry = archive.first(where: { $0.path.hasPrefix("xl/worksheets/") && $0.path.hasSuffix(".xml") }) else { continue }
+            var data = Data()
+            _ = try archive.extract(entry, skipCRC32: true) { data.append($0) }
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let scanned = FastWorksheetParser().parse(data: data)
+            let t1 = CFAbsoluteTimeGetCurrent()
+            let reference = FastWorksheetParser()
+            reference.useByteScanner = false
+            let parsed = reference.parse(data: data)
+            let t2 = CFAbsoluteTimeGetCurrent()
+            print(String(format: "PERF PARSER %@: byteScanner=%.3fs XMLParser=%.3fs cells=%d/%d",
+                         name, t1 - t0, t2 - t1, scanned?.cells.count ?? -1, parsed?.cells.count ?? -1))
+            XCTAssertEqual(scanned?.cells.count, parsed?.cells.count)
+        }
+    }
+
+    func testLoadPipelineStageTimes() throws {
+        guard let dir = ProcessInfo.processInfo.environment["XLSV_LOAD_BENCH_DIR"] else {
+            throw XCTSkip("XLSV_LOAD_BENCH_DIR not set")
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir).filter { $0.hasSuffix(".xlsx") }.sorted()
+        XCTAssertFalse(files.isEmpty)
+        let appd = UIApplication.shared.delegate as! AppDelegate
+        let storyboard = UIStoryboard(name: "Main", bundle: Bundle(for: ViewController.self))
+        for name in files {
+            let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(name)
+            try? FileManager.default.removeItem(at: tmp)
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: dir).appendingPathComponent(name), to: tmp)
+
+            print("PERF BENCH ---- \(name)")
+            appd.wsSheetIndex = 1
+            appd.imported_xlsx_file_path_ss = tmp.path
+            let vc = storyboard.instantiateViewController(withIdentifier: "StartLine") as! ViewController
+            let t0 = CFAbsoluteTimeGetCurrent()
+            vc.loadViewIfNeeded()
+            let t1 = CFAbsoluteTimeGetCurrent()
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+            window.rootViewController = vc
+            window.makeKeyAndVisible()
+            vc.view.layoutIfNeeded()
+            vc.myCollectionView.layoutIfNeeded()
+            let t2 = CFAbsoluteTimeGetCurrent()
+            print(String(format: "PERF BENCH %@: load(viewDidLoad)=%.3fs firstLayout=%.3fs total=%.3fs cells=%d visibleCells=%d",
+                         name, t1 - t0, t2 - t1, t2 - t0, vc.content.count, vc.myCollectionView.visibleCells.count))
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+    }
+}
+
+// Locks calculatormode_update_main's results while its ref lookups are
+// optimized: neighbouring refs (A1 vs A11), formula-on-formula chains, a SUM
+// range and a text operand must come out exactly as before.
+final class RecalcResultTests: XCTestCase {
+
+    private func recalc(_ cells: [(String, String)], in vc: ViewController) -> [String: String] {
+        vc.content = cells.map { $0.1 }
+        vc.locationInExcel = cells.map { $0.0 }
+        vc.location = cells.map { ref in
+            let letters = ref.0.filter { $0.isLetter }, digits = ref.0.filter { $0.isNumber }
+            let col = letters.unicodeScalars.reduce(0) { $0 * 26 + Int($1.value) - 64 }
+            return "\(col),\(digits)"
+        }
+        vc.calculatormode_update_main()
+        return Dictionary(uniqueKeysWithValues: zip(vc.f_location_alphabet, vc.f_calculated))
+    }
+
+    func testRecalcResultsSpreadsheetMode() {
+        let storyboard = UIStoryboard(name: "Main", bundle: Bundle(for: ViewController.self))
+        let vc = storyboard.instantiateViewController(withIdentifier: "StartLine") as! ViewController
+        let r = recalc([
+            ("A1", "2"), ("A11", "5"), ("A111", "7"), ("B1", "Tokyo"),
+            ("C1", "=A1+A11*A111"),
+            ("C2", "=C1*2"),
+            ("C3", "=C2-A1"),
+            ("C4", "=SUM(A1:A11)"),
+            ("C5", "=A11/A1"),
+            ("C6", "=B1+1"),
+        ], in: vc)
+        print("RECALC RESULTS", r.sorted { $0.key < $1.key })
+        XCTAssertEqual(r["C1"], "37.0")
+        XCTAssertEqual(r["C2"], "74.0")
+        XCTAssertEqual(r["C3"], "72.0")
+        XCTAssertEqual(r["C5"], "2.5")
+        XCTAssertEqual(r["C4"], "7")
+        XCTAssertEqual(r["C6"], "error")
+    }
+}
+
+// readExcel2's fast paths must give the same answers as the code they bypass.
+final class ReadExcelFastPathTests: XCTestCase {
+
+    func testLocationKeyMatchesOldSplit() {
+        let columnCount = 703 // indices 0...702, i.e. through ZZ
+        for ref in ["A1", "B12", "Z9", "AA100", "ZZ65536", "C007"] {
+            let letters = ref.components(separatedBy: CharacterSet.decimalDigits).joined()
+            let col = ExcelHelper().columnToNumber(letters)!
+            let old = String(col) + "," + ref.filter("0123456789.".contains)
+            XCTAssertEqual(ExcelHelper.locationKey(fromCellRef: ref, columnCount: columnCount), old, ref)
+            XCTAssertEqual(ExcelHelper.rowNumber(fromCellRef: ref), Int(ref.filter("0123456789.".contains)), ref)
+        }
+        for odd in ["", "12", "a1", "$A$1", "A", "A1B", "AAA1"] { // AAA = 703, out of range
+            XCTAssertNil(ExcelHelper.locationKey(fromCellRef: odd, columnCount: columnCount), odd)
+        }
+        XCTAssertNil(ExcelHelper.rowNumber(fromCellRef: "A1.5"))
+    }
+
+    private func fullScan(_ xml: String, pattern: String, groups: [Int]) -> [[String]] {
+        let regex = try! NSRegularExpression(pattern: pattern)
+        let ns = xml as NSString
+        return regex.matches(in: xml, range: NSRange(location: 0, length: ns.length)).map { m in
+            groups.map { ns.substring(with: m.range(at: $0)) }
+        }
+    }
+
+    private func windowedScan(_ xml: String, pattern: String, groups: [Int], anchor: String, end: String) -> [[String]] {
+        ExcelHelper.candidateWindows(in: xml, anchor: anchor, windowEnd: end)!.flatMap { fullScan($0, pattern: pattern, groups: groups) }
+    }
+
+    func testCandidateWindowsFindSameMatchesAsFullScan() {
+        let xml = """
+        <worksheet><sheetData>\
+        <row r="1" spans="1:3"><c r="A1"><v>1</v></c><c r="B1" s="2"><f>A1*2</f><v>2</v></c>\
+        <c r="C1" t="str"><f t="shared" ref="C1:C3" si="0">A1&amp;"x"</f><v>1x</v></c></row>\
+        <row r="2" ht="30" customHeight="1"><c r="A2"><v>5</v></c><c r="C2"><f t="shared" si="0"/><v>5x</v></c></row>\
+        <row r="3"><c r="A3" t="s"><v>0</v></c><c r="C3"><f t="shared" si="0"/></c></row>\
+        <row r="12" customHeight="1" ht="12.75"><c r="F12"><f>SUM(A1:A3)</f><v>6</v></c></row>\
+        </sheetData></worksheet>
+        """
+        let fPattern = "<c\\b[^>]*\\br=\"([A-Z]+\\d+)\"[^>]*>(<f\\b(?:[^>]*/>|[^>]*>.*?</f>))"
+        let full = fullScan(xml, pattern: fPattern, groups: [1, 2])
+        XCTAssertEqual(full.count, 5)
+        XCTAssertEqual(windowedScan(xml, pattern: fPattern, groups: [1, 2], anchor: "><f", end: "</c>"), full)
+
+        let rowPattern = "<row\\b[^>]*\\bcustomHeight=\"1\"[^>]*>"
+        let fullRows = fullScan(xml, pattern: rowPattern, groups: [0])
+        XCTAssertEqual(fullRows.count, 2)
+        XCTAssertEqual(windowedScan(xml, pattern: rowPattern, groups: [0], anchor: "customHeight=\"1\"", end: ">"), fullRows)
+
+        XCTAssertEqual(ExcelHelper.candidateWindows(in: "<row r=\"1\"><c r=\"A1\"><v>1</v></c></row>", anchor: "><f", windowEnd: "</c>")!, [])
+    }
+}
+
+// FastWorksheetByteScanner must produce exactly what the XMLParser path does.
+final class WorksheetByteScannerTests: XCTestCase {
+
+    private func describe(_ ws: FastWorksheet?) -> String {
+        guard let ws = ws else { return "nil" }
+        var lines = ["rows=\(ws.rowCount) height=\(ws.formatProperties?.defaultRowHeight ?? "nil")",
+                     "merges=\(ws.mergeCells?.items.map { $0.reference } ?? [])"]
+        for c in ws.cells {
+            lines.append("\(c.reference.column.value)\(c.reference.row)|\(c.type ?? "-")|\(c.styleIndex.map(String.init) ?? "-")|\(c.value ?? "<nil>")|\(c.formulaValue ?? "<nil>")|\(c.inlineText ?? "<nil>")")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func bothPaths(_ data: Data) -> (scanner: String, xmlParser: String, scannerBailed: Bool) {
+        let scanned = FastWorksheetByteScanner.scan(data, progressInterval: Int.max, startTime: 0)
+        let viaScanner = FastWorksheetParser().parse(data: data)
+        let reference = FastWorksheetParser()
+        reference.useByteScanner = false
+        return (describe(viaScanner), describe(reference.parse(data: data)), scanned == nil)
+    }
+
+    func testEdgeCasesMatchXMLParser() {
+        let cases: [String] = [
+            // entities, shared formulas, inline strings with phonetic runs, merges
+            """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr defaultRowHeight="15"/>
+            <sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" s="3"><f>A1&amp;"&lt;x&gt;"</f><v>1 &#x41;&#66;</v></c>
+            <c r="C1" t="inlineStr"><is><t>漢字</t><rPh sb="0" eb="1"><t>かんじ</t></rPh><t xml:space="preserve"> tail </t></is></c></row>
+            <row r="3" spans="1:2"><c r="A3"><f t="shared" ref="A3:A4" si="0">B1*2</f><v>2</v></c><c r="B3"/></row>
+            <row r="4"><c r="A4"><f t="shared" si="0"/><v>4</v></c><c r="B4"><v/></c><c r="C4"><f/></c></row></sheetData>
+            <mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells></worksheet>
+            """,
+            // prefixed tags, implicit refs, missing row r, single quotes, odd spacing, comments, CRLF
+            "<?xml version='1.0'?>\r\n<x:worksheet xmlns:x='urn:x'>\r\n<!-- comment <c> -->\r\n<x:sheetData>\r\n<x:row><x:c><x:v>1</x:v></x:c><x:c t = 'str' ><x:v>a\r\nb</x:v></x:c></x:row>\r\n<x:row r='5'><x:c r='a5'><x:v>  7 </x:v></x:c><x:c><x:v>8</x:v></x:c></x:row>\r\n</x:sheetData></x:worksheet>",
+            // CDATA, empty inline string, cell outside sheetData-like spots, tab/newline in attribute
+            "<worksheet><sheetData><row r=\"2\"><c r=\"D2\" t=\"inlineStr\"><is/></c><c r=\"E2\" t=\"str\"><v><![CDATA[<raw & text>]]></v></c><c r=\"F2\" s=\"x\"><v>9</v></c></row></sheetData><mergeCells><mergeCell ref=\"D2:\tE2\"/></mergeCells></worksheet>",
+            // rows but no cells (emptyCellsGuard)
+            "<worksheet><sheetData><row r=\"1\"/><row r=\"2\"></row></sheetData></worksheet>",
+            // DOCTYPE -> scanner must bail
+            "<?xml version=\"1.0\"?><!DOCTYPE worksheet [<!ENTITY e \"x\">]><worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"str\"><v>&e;</v></c></row></sheetData></worksheet>",
+            // malformed -> both nil
+            "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>1</c></row></sheetData></worksheet>",
+        ]
+        for (i, xml) in cases.enumerated() {
+            let r = bothPaths(Data(xml.utf8))
+            XCTAssertEqual(r.scanner, r.xmlParser, "case \(i)")
+        }
+        XCTAssertTrue(bothPaths(Data(cases[4].utf8)).scannerBailed, "DOCTYPE must fall back")
+        XCTAssertFalse(bothPaths(Data(cases[0].utf8)).scannerBailed)
+        XCTAssertFalse(bothPaths(Data(cases[1].utf8)).scannerBailed)
+    }
+
+    // Every worksheet of every xlsx under TEST_RUNNER_XLSV_PARSER_CORPUS_DIR.
+    func testCorpusMatchesXMLParser() throws {
+        guard let dir = ProcessInfo.processInfo.environment["XLSV_PARSER_CORPUS_DIR"] else {
+            throw XCTSkip("XLSV_PARSER_CORPUS_DIR not set")
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir).filter { $0.lowercased().hasSuffix(".xlsx") }.sorted()
+        var sheets = 0, bailed = 0, mismatches: [String] = []
+        for name in files {
+            guard let archive = Archive(url: URL(fileURLWithPath: dir).appendingPathComponent(name), accessMode: .read) else { continue }
+            for entry in archive where entry.path.hasPrefix("xl/worksheets/") && entry.path.hasSuffix(".xml") {
+                var data = Data()
+                guard (try? archive.extract(entry, skipCRC32: true) { data.append($0) }) != nil, !data.isEmpty else { continue }
+                sheets += 1
+                let r = bothPaths(data)
+                if r.scannerBailed { bailed += 1 }
+                if r.scanner != r.xmlParser { mismatches.append("\(name):\(entry.path)") }
+            }
+        }
+        print("SCANNER CORPUS files=\(files.count) sheets=\(sheets) bailed=\(bailed) mismatches=\(mismatches.count) \(mismatches.prefix(20))")
+        XCTAssertGreaterThan(sheets, 0)
+        XCTAssertEqual(mismatches, [])
+    }
+}
+
+// readJsonFile's in-memory hand-off must be indistinguishable from reading
+// the file, and must step aside when the file changed in between.
+final class JsonHandOffTests: XCTestCase {
+    private let title = "handoff_test_sheet.xml"
+
+    override func tearDown() {
+        ReadWriteJSON().deleteJsonFile(title: title)
+    }
+
+    private func sampleDict(_ marker: String) -> [String: Any] {
+        ["filename": title, "date": "12-02-2026 00:00",
+         "content": ["1", "Tokyo", "=A1+1", marker, "日本語", "a\"b\\c\n"],
+         "location": ["1,1", "2,1", "3,1", "1,2", "2,2", "3,2"],
+         "fontsize": ["11", "11", "11", "11", "11", "11"],
+         "fontcolor": ["black", "black", "black", "black", "black", "black"],
+         "bgcolor": ["white", "white", "white", "white", "white", "white"],
+         "styleId": ["", "3", "", "", "1", ""],
+         "formulaXml": ["", "", "<f>A1+1</f>", "", "", ""],
+         "rowsize": 12, "columnsize": 202,
+         "customcellWidth": [75.5], "customcellHeight": [30.0, 45.25],
+         "ccwLocation": [3], "cchLocation": [2, 7],
+         "formulaResult": [String](), "inputOrder": [String]()]
+    }
+
+    private func snapshot(_ r: ReadWriteJSON) -> String {
+        "\(r.content)|\(r.location)|\(r.fontsize)|\(r.fontcolor)|\(r.bgcolor)|\(r.styleId)|\(r.formulaXml)|\(r.rowsize)|\(r.columnsize)|\(r.customcellWidth)|\(r.customcellHeight)|\(r.ccwLocation)|\(r.cchLocation)"
+    }
+
+    func testHandOffMatchesDiskRead() {
+        ReadWriteJSON().saveJsonFile(source: sampleDict("x"), title: title, keepForImmediateRead: true)
+        let viaHandOff = ReadWriteJSON()
+        XCTAssertTrue(viaHandOff.readJsonFile(title: title))
+        let fromDisk = ReadWriteJSON() // hand-off already consumed -> disk
+        XCTAssertTrue(fromDisk.readJsonFile(title: title))
+        XCTAssertEqual(snapshot(viaHandOff), snapshot(fromDisk))
+        XCTAssertEqual(viaHandOff.content.last, "a\"b\\c\n")
+    }
+
+    func testHandOffIgnoredWhenFileRewritten() throws {
+        ReadWriteJSON().saveJsonFile(source: sampleDict("old"), title: title, keepForImmediateRead: true)
+        let path = ReadWriteJSON().getDocumentsDirectory().appendingPathComponent(title)
+        let newer = try JSONSerialization.data(withJSONObject: sampleDict("new"))
+        try newer.write(to: path, options: .atomic)
+        let r = ReadWriteJSON()
+        XCTAssertTrue(r.readJsonFile(title: title))
+        XCTAssertEqual(r.content[3], "new")
+    }
+}

@@ -35,8 +35,30 @@ class ReadWriteJSON {
     var cchLocation = [Int]()
     var formulaResult = [String]()
     
+    // In-memory copy of the dictionary readExcel2 just wrote, so the
+    // readJsonFile(title:) that loadExcelSheet's isExcelSheetData does right
+    // afterwards can skip re-parsing the file it was serialized into (~2.1s
+    // for a 1.4M-cell sheet on an iPad 7). Used at most once, and only while
+    // the file on disk is still exactly the one just written (same file
+    // identity, size and modification date) -- other code writes these files
+    // directly, and any such write in between makes the read go to disk.
+    private struct ImmediateReadHandOff {
+        let path: String
+        let dict: [String: Any]
+        let stamp: [String]
+    }
+    private static var immediateReadHandOff: ImmediateReadHandOff?
+    private static let handOffLock = NSLock()
+
+    private static func fileStamp(_ path: String) -> [String]? {
+        guard let attr = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
+        return ["\(attr[.systemFileNumber] ?? "-")",
+                "\(attr[.size] ?? "-")",
+                "\((attr[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? -1)"]
+    }
+
     //https://stackoverflow.com/questions/28768015/how-to-save-an-array-as-a-json-file-in-swift
-    func saveJsonFile(source:Dictionary<String, Any>, title :String){
+    func saveJsonFile(source:Dictionary<String, Any>, title :String, keepForImmediateRead: Bool = false){
         let __saveJsonFileStart = CFAbsoluteTimeGetCurrent()
         let pathDirectory = getDocumentsDirectory()
         
@@ -103,6 +125,15 @@ class ReadWriteJSON {
             print(error)
         }
         perfLog(String(format: "PERF saveJsonFile.setAttributes: %.3fs", CFAbsoluteTimeGetCurrent() - __setAttributesStart))
+
+        // Taken after setAttributes, which rewrites the modification date.
+        ReadWriteJSON.handOffLock.lock()
+        if keepForImmediateRead, let stamp = ReadWriteJSON.fileStamp(filePath.path) {
+            ReadWriteJSON.immediateReadHandOff = ImmediateReadHandOff(path: filePath.path, dict: source, stamp: stamp)
+        } else {
+            ReadWriteJSON.immediateReadHandOff = nil
+        }
+        ReadWriteJSON.handOffLock.unlock()
         perfLog(String(format: "PERF saveJsonFile.total: %.3fs title=%@", CFAbsoluteTimeGetCurrent() - __saveJsonFileStart, title))
     }
     
@@ -120,8 +151,24 @@ class ReadWriteJSON {
         if fileManager.fileExists(atPath: filePath.path){
             
             do {
-                let data = try Data(contentsOf: filePath, options: [])
-                let dict = try JSONSerialization.jsonObject(with: data, options: []) as? Dictionary<String, Any>
+                ReadWriteJSON.handOffLock.lock()
+                var handedOff: [String: Any]?
+                if let handOff = ReadWriteJSON.immediateReadHandOff, handOff.path == filePath.path {
+                    if ReadWriteJSON.fileStamp(filePath.path) == handOff.stamp {
+                        handedOff = handOff.dict
+                    }
+                    ReadWriteJSON.immediateReadHandOff = nil
+                }
+                ReadWriteJSON.handOffLock.unlock()
+
+                let dict: Dictionary<String, Any>?
+                if let handedOff = handedOff {
+                    perfLog("PERF readJsonFile: used in-memory copy of the file just written")
+                    dict = handedOff
+                } else {
+                    let data = try Data(contentsOf: filePath, options: [])
+                    dict = try JSONSerialization.jsonObject(with: data, options: []) as? Dictionary<String, Any>
+                }
 
                 for (key, value) in dict! {
                     // access all key / value pairs in dictionary

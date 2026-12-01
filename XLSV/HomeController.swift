@@ -91,6 +91,16 @@ class HomeController: UIViewController {
         return button
     }
 
+    private static var loggedFirstAppear = false
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !HomeController.loggedFirstAppear {
+            HomeController.loggedFirstAppear = true
+            perfLog(String(format: "PERF launch.home.firstAppear: %.3fs since process start", launchElapsed()))
+        }
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
 

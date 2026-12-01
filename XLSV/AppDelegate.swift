@@ -7,6 +7,19 @@
 
 
 import UIKit
+
+// Seconds since this process was created (kernel start time), so launch
+// PERF lines include the pre-main dyld/static-init time too, not just what
+// happens after main() -- see the PERF launch.* lines.
+func launchElapsed() -> Double {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+    guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return -1 }
+    let start = info.kp_proc.p_un.__p_starttime
+    let startSeconds = Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
+    return Date().timeIntervalSince1970 - startSeconds
+}
 //import GoogleMobileAds
 //import GoogleSignIn
 
@@ -303,6 +316,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        perfLog(String(format: "PERF launch.didFinishLaunching.start: %.3fs since process start", launchElapsed()))
+        defer { perfLog(String(format: "PERF launch.didFinishLaunching.end: %.3fs", launchElapsed())) }
     
         
         // Override point for customization after application launch.

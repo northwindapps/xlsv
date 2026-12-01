@@ -63,6 +63,7 @@ class LegacyFileCheckViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        perfLog(String(format: "PERF launch.legacyCheck.viewDidAppear: %.3fs", launchElapsed()))
 
         // Off the main thread so the spinner actually animates rather than showing a frozen
         // frame -- the work itself (a directory listing + a handful of file moves, see
@@ -74,7 +75,9 @@ class LegacyFileCheckViewController: UIViewController {
             // Documents/RecoveredFiles/ -- that count stays nonzero forever once anything's
             // been recovered, which would re-show the alert below on every single launch
             // instead of just the one right after migration finds something new.
+            let __migrateStart = CFAbsoluteTimeGetCurrent()
             let movedCount = LegacyMigration.migrateLegacySheetsIfNeeded()
+            perfLog(String(format: "PERF launch.legacyMigration: %.3fs (moved=%d)", CFAbsoluteTimeGetCurrent() - __migrateStart, movedCount))
             DispatchQueue.main.async {
                 self?.proceedToHome(recoveredCount: movedCount)
             }

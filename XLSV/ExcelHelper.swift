@@ -567,6 +567,7 @@ class ExcelHelper{
                if columnsize < appd.DEFAULT_COLUMN_NUMBER {
                    columnsize = appd.DEFAULT_COLUMN_NUMBER
                }
+               perfLog(String(format: "PERF final.sortColumns: %.3fs", CFAbsoluteTimeGetCurrent() - __tFinalLoopsStart)); var __tf = CFAbsoluteTimeGetCurrent()
                var columnsInAlphabet = [String]()
                for index in 0..<columnsize {
                    columnsInAlphabet.append(GetExcelColumnName(columnNumber: index))
@@ -581,7 +582,13 @@ class ExcelHelper{
                    columnIndexInAlphabet[name] = idx
                }
 
+               finalL_value.reserveCapacity(valueLocation.count)
                for i in 0..<valueLocation.count {
+                   // One pass over the ref's bytes -- see locationKey(fromCellRef:).
+                   if let key = ExcelHelper.locationKey(fromCellRef: valueLocation[i], columnCount: columnsInAlphabet.count) {
+                       finalL_value.append(key)
+                       continue
+                   }
                    let columnL_value = valueLocation[i].components(separatedBy: CharacterSet.decimalDigits).joined()
 
                    let columnL = columnIndexInAlphabet[columnL_value]!
@@ -591,13 +598,19 @@ class ExcelHelper{
                    finalL_value.append(String(columnL) + "," + rowL)
                }
 
+               perfLog(String(format: "PERF final.valueLocations: %.3fs", CFAbsoluteTimeGetCurrent() - __tf)); __tf = CFAbsoluteTimeGetCurrent()
                if valueCached.count == valueContent.count {
                    for i in 0..<valueContent.count where !valueCached[i].isEmpty && valueContent[i].hasPrefix("=") {
                        appd.formulaCachedValues[finalL_value[i]] = (valueContent[i], valueCached[i])
                    }
                }
 
+               finalL_string.reserveCapacity(stringLocation.count)
                for i in 0..<stringLocation.count {
+                   if let key = ExcelHelper.locationKey(fromCellRef: stringLocation[i], columnCount: columnsInAlphabet.count) {
+                       finalL_string.append(key)
+                       continue
+                   }
                    let columnL_value = stringLocation[i].components(separatedBy: CharacterSet.decimalDigits).joined()
 
                    let columnL = columnIndexInAlphabet[columnL_value]!
@@ -608,6 +621,7 @@ class ExcelHelper{
                }
                
                
+               perfLog(String(format: "PERF final.stringLocations+cached: %.3fs", CFAbsoluteTimeGetCurrent() - __tf)); __tf = CFAbsoluteTimeGetCurrent()
                if finalL_string.count != stringContent.count{
                    let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
                    appd.wentWrong = true
@@ -625,6 +639,7 @@ class ExcelHelper{
 
                var rowsize = GetRowSize(srcAry: valueLocation+stringLocation,fromMergedcells: appd.diff_end_index)
  
+               perfLog(String(format: "PERF final.getRowSize: %.3fs", CFAbsoluteTimeGetCurrent() - __tf)); __tf = CFAbsoluteTimeGetCurrent()
                let today: Date = Date()
                let dateFormatter: DateFormatter = DateFormatter()
                dateFormatter.dateFormat = "MM-dd-yyyy HH:mm"
@@ -647,6 +662,7 @@ class ExcelHelper{
                // straight back out instead of rebuilding the cell from just
                // its cached value -- see parseCellFormulaFragments.
                let formulaFragmentsByLocation = parseCellFormulaFragments(from: appd.loadedSheetXML)
+               perfLog(String(format: "PERF final.parseCellFormulaFragments: %.3fs", CFAbsoluteTimeGetCurrent() - __tf)); __tf = CFAbsoluteTimeGetCurrent()
                var formulaXml = [String]()
                for locationKey in valueLocation + stringLocation {
                    fontSize.append(DEFAULT_FONTSIZE)
@@ -663,12 +679,14 @@ class ExcelHelper{
                // this file's <cols>/<row> markup was never parsed before, so a
                // column resized via the size-patch panel, saved, and reopened
                // silently reverted to the sheet's default width/height.
+               perfLog(String(format: "PERF final.perCellArrays: %.3fs", CFAbsoluteTimeGetCurrent() - __tf)); __tf = CFAbsoluteTimeGetCurrent()
                let customSizes = parseCustomCellSizes(from: appd.loadedSheetXML)
                let cswLocationParsed = Array(customSizes.columns.keys)
                let customSizedWidthParsed = cswLocationParsed.map { customSizes.columns[$0]! }
                let cshLocationParsed = Array(customSizes.rows.keys)
                let customSizedHeightParsed = cshLocationParsed.map { customSizes.rows[$0]! }
 
+               perfLog(String(format: "PERF final.parseCustomCellSizes: %.3fs", CFAbsoluteTimeGetCurrent() - __tf)); __tf = CFAbsoluteTimeGetCurrent()
                let dict : [String:Any] = ["filename": "sheet" + String(wsIndex) + ".xml",
                                           "date": date,
                                           "content": valueContent+stringContent,
@@ -693,7 +711,9 @@ class ExcelHelper{
                let __tSaveJsonStart = CFAbsoluteTimeGetCurrent()
                let test = ReadWriteJSON()
                print("savingImportJSON")
-               test.saveJsonFile(source: dict, title: "sheet" + String(wsIndex) + ".xml")
+               // loadExcelSheet reads this straight back (isExcelSheetData) --
+               // let that read use the in-memory dict, see ImmediateReadHandOff.
+               test.saveJsonFile(source: dict, title: "sheet" + String(wsIndex) + ".xml", keepForImmediateRead: true)
                print(String(format: "PERF readExcel2.saveJsonFile: %.3fs", CFAbsoluteTimeGetCurrent() - __tSaveJsonStart))
                //this library is too slow, abound it in the next version
 
@@ -729,13 +749,20 @@ class ExcelHelper{
         guard let regex = try? NSRegularExpression(pattern: "<c\\b[^>]*\\br=\"([A-Z]+\\d+)\"[^>]*>(<f\\b(?:[^>]*/>|[^>]*>.*?</f>))") else {
             return fragments
         }
-        let nsRange = NSRange(xmlString.startIndex..<xmlString.endIndex, in: xmlString)
-        regex.enumerateMatches(in: xmlString, range: nsRange) { match, _, _ in
-            guard let match = match,
-                  let refRange = Range(match.range(at: 1), in: xmlString),
-                  let fRange = Range(match.range(at: 2), in: xmlString)
-            else { return }
-            fragments[String(xmlString[refRange])] = String(xmlString[fRange])
+        // Run the regex only on the cells that can match (see
+        // ExcelHelper.candidateWindows) -- the whole-document scan cost ~1.3s
+        // on a 1.5M-cell sheet even when it had no formulas at all.
+        let windows = ExcelHelper.candidateWindows(in: xmlString, anchor: "><f", windowEnd: "</c>")
+            ?? [xmlString]
+        for window in windows {
+            let nsRange = NSRange(window.startIndex..<window.endIndex, in: window)
+            regex.enumerateMatches(in: window, range: nsRange) { match, _, _ in
+                guard let match = match,
+                      let refRange = Range(match.range(at: 1), in: window),
+                      let fRange = Range(match.range(at: 2), in: window)
+                else { return }
+                fragments[String(window[refRange])] = String(window[fRange])
+            }
         }
         return fragments
     }
@@ -756,10 +783,15 @@ class ExcelHelper{
     // never meant to hold.
     private func parseCustomCellSizes(from xmlString: String) -> (columns: [Int: Double], rows: [Int: Double]) {
         var columns: [Int: Double] = [:]
-        if let colsRange = xmlString.range(of: "<cols>"),
-           let colsEndRange = xmlString.range(of: "</cols>", range: colsRange.upperBound..<xmlString.endIndex),
+        // String.range(of:) on the whole sheet walked all 64MB when a sheet had
+        // no <cols> at all (~1.4s); narrow to the window around the first
+        // "<cols>" via the same byte search first.
+        let colsSearchArea = ExcelHelper.candidateWindows(in: xmlString, anchor: "<cols>", windowEnd: "</cols>")
+            .map { $0.first ?? "" } ?? xmlString
+        if let colsRange = colsSearchArea.range(of: "<cols>"),
+           let colsEndRange = colsSearchArea.range(of: "</cols>", range: colsRange.upperBound..<colsSearchArea.endIndex),
            let colRegex = try? NSRegularExpression(pattern: "<col\\b[^>]*/>") {
-            let colsBlock = String(xmlString[colsRange.upperBound..<colsEndRange.lowerBound])
+            let colsBlock = String(colsSearchArea[colsRange.upperBound..<colsEndRange.lowerBound])
             let nsRange = NSRange(colsBlock.startIndex..<colsBlock.endIndex, in: colsBlock)
             colRegex.enumerateMatches(in: colsBlock, range: nsRange) { match, _, _ in
                 guard let match = match, let range = Range(match.range, in: colsBlock) else { return }
@@ -782,18 +814,111 @@ class ExcelHelper{
         // this keeps the scan effectively free instead of extracting and
         // discarding a full tag for every single row.
         if let rowRegex = try? NSRegularExpression(pattern: "<row\\b[^>]*\\bcustomHeight=\"1\"[^>]*>") {
-            let nsRange = NSRange(xmlString.startIndex..<xmlString.endIndex, in: xmlString)
-            rowRegex.enumerateMatches(in: xmlString, range: nsRange) { match, _, _ in
-                guard let match = match, let range = Range(match.range, in: xmlString) else { return }
-                let rowTag = String(xmlString[range])
-                guard let rowNum = attributeValue(rowTag, name: "r").flatMap(Int.init),
-                      let ht = attributeValue(rowTag, name: "ht").flatMap(Double.init)
-                else { return }
-                rows[rowNum] = ht
+            // Same windowing as parseCellFormulaFragments: only row tags that
+            // actually contain customHeight="1" are handed to the regex.
+            let windows = ExcelHelper.candidateWindows(in: xmlString, anchor: "customHeight=\"1\"", windowEnd: ">")
+                ?? [xmlString]
+            for window in windows {
+                let nsRange = NSRange(window.startIndex..<window.endIndex, in: window)
+                rowRegex.enumerateMatches(in: window, range: nsRange) { match, _, _ in
+                    guard let match = match, let range = Range(match.range, in: window) else { return }
+                    let rowTag = String(window[range])
+                    guard let rowNum = attributeValue(rowTag, name: "r").flatMap(Int.init),
+                          let ht = attributeValue(rowTag, name: "ht").flatMap(Double.init)
+                    else { return }
+                    rows[rowNum] = ht
+                }
             }
         }
 
         return (columns, rows)
+    }
+
+    // Small slices of `xml` around each occurrence of `anchor`, for running a
+    // tag-level regex without scanning the whole sheet (a 64MB sheet costs
+    // seconds per regex pass, mostly converting it to UTF-16). Each window
+    // starts at the last "<" before the anchor -- the start of the tag the
+    // anchor sits in or right after -- and ends just past the first
+    // `windowEnd` after the anchor (or at the end of the document). Every
+    // match of the callers' patterns begins at such a "<" and stays inside
+    // one window, so the callers get the same matches as a whole-document
+    // scan. Returns nil when the string has no contiguous UTF-8 storage
+    // (callers then fall back to scanning the whole string).
+    static func candidateWindows(in xml: String, anchor: String, windowEnd: String) -> [String]? {
+        let anchorBytes = Array(anchor.utf8)
+        let endBytes = Array(windowEnd.utf8)
+        return xml.utf8.withContiguousStorageIfAvailable { buf -> [String] in
+            guard let base = buf.baseAddress, !anchorBytes.isEmpty, !endBytes.isEmpty else { return [] }
+            let count = buf.count
+            let lt = UInt8(ascii: "<")
+            var windows: [String] = []
+            var searchFrom = 0
+            var lastWindowStart = -1
+            while searchFrom < count,
+                  let hit = memmem(base + searchFrom, count - searchFrom, anchorBytes, anchorBytes.count) {
+                let anchorPos = base.distance(to: hit.assumingMemoryBound(to: UInt8.self))
+                searchFrom = anchorPos + 1
+                // "><f" anchors on the ">" closing the preceding tag, so the
+                // tag start is the last "<" strictly before the anchor itself.
+                var start = anchorPos - 1
+                while start >= 0 && base[start] != lt { start -= 1 }
+                guard start >= 0, start != lastWindowStart else { continue }
+                lastWindowStart = start
+                let afterAnchor = anchorPos + anchorBytes.count
+                var end = count
+                if afterAnchor < count,
+                   let endHit = memmem(base + afterAnchor, count - afterAnchor, endBytes, endBytes.count) {
+                    end = base.distance(to: endHit.assumingMemoryBound(to: UInt8.self)) + endBytes.count
+                }
+                windows.append(String(decoding: UnsafeBufferPointer(start: base + start, count: end - start), as: UTF8.self))
+            }
+            return windows
+        }
+    }
+
+    // "B12" -> "2,12": column number, comma, the row digits exactly as
+    // written. Equivalent to the components(separatedBy:)/filter pair it
+    // replaces for a plain uppercase-letters-then-digits ref; nil for anything
+    // else (or a column outside 1..<columnCount) so the caller falls back to
+    // the original code for that cell.
+    static func locationKey(fromCellRef ref: String, columnCount: Int) -> String? {
+        var column = 0
+        var digitsStart = -1
+        var index = 0
+        for byte in ref.utf8 {
+            if digitsStart < 0 {
+                if byte >= 65 && byte <= 90 {
+                    column = column * 26 + Int(byte - 64)
+                    if column >= columnCount { return nil }
+                } else if byte >= 48 && byte <= 57, index > 0 {
+                    digitsStart = index
+                } else {
+                    return nil
+                }
+            } else if !(byte >= 48 && byte <= 57) {
+                return nil
+            }
+            index += 1
+        }
+        guard digitsStart > 0, column > 0 else { return nil }
+        // All bytes were ASCII letters/digits, so byte offset == Character offset.
+        return String(column) + "," + ref.dropFirst(digitsStart)
+    }
+
+    // Row number of a plain "B12"-style ref (12); nil for anything else.
+    static func rowNumber(fromCellRef ref: String) -> Int? {
+        var row = 0
+        var sawDigit = false
+        for byte in ref.utf8 {
+            if byte >= 48 && byte <= 57 {
+                row = row * 10 + Int(byte - 48)
+                sawDigit = true
+                if row > 100_000_000 { return nil }
+            } else if sawDigit || !(byte >= 65 && byte <= 90) {
+                return nil
+            }
+        }
+        return sawDigit ? row : nil
     }
 
     // Order-independent attribute lookup -- anchored on a leading space so
@@ -999,7 +1124,14 @@ class ExcelHelper{
     func GetRowSize(srcAry:[String],fromMergedcells:[String])->Int{
         var numberOnly = [Int]()
     
+        numberOnly.reserveCapacity(srcAry.count + fromMergedcells.count)
         for i in 0..<srcAry.count {
+            // Same value as the filter+Int below for a plain ref like "B12",
+            // without building a filtered String per cell (1.5M on a big sheet).
+            if let row = ExcelHelper.rowNumber(fromCellRef: srcAry[i]) {
+                numberOnly.append(row)
+                continue
+            }
             numberOnly.append(Int(srcAry[i].filter("0123456789.".contains))!)
         }
         
@@ -1489,6 +1621,8 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
     // console, which the elapsed-time-only PERF prints around this call
     // can't show on their own (they only print once, when/if parse() returns).
     private var parseStartTime: CFAbsoluteTime = 0
+    // Tests turn this off to get the XMLParser result to compare against.
+    var useByteScanner = true
     private let progressInterval = 250_000
 
     // Returns nil (rather than throwing) on any parse failure so callers can fall
@@ -1497,6 +1631,19 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
         guard !data.isEmpty else { return nil }
         perfLog("PERF FastWorksheetParser.start bytes=\(data.count)")
         parseStartTime = CFAbsoluteTimeGetCurrent()
+        // Byte-level scanner first (see FastWorksheetByteScanner); it returns nil
+        // for anything it doesn't fully handle, and XMLParser below takes over.
+        if useByteScanner,
+           let scanned = FastWorksheetByteScanner.scan(data, progressInterval: progressInterval, startTime: parseStartTime) {
+            if scanned.rowCount > 0 && scanned.cells.isEmpty {
+                perfLog("PERF FastWorksheetParser.emptyCellsGuard: rowCount=\(scanned.rowCount) cells=0")
+                return nil
+            }
+            return scanned
+        }
+        if useByteScanner {
+            perfLog("PERF FastWorksheetParser.byteScannerBailed -- falling back to XMLParser")
+        }
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = false
         parser.delegate = self
@@ -1528,7 +1675,7 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
     // at the last letter), just without going through a Decoder. Also returns the
     // 1-based column number (ColumnReference.intValue is internal to CoreXLSX), which
     // the implicit-position tracking below needs.
-    private func parseCellReference(_ ref: String) -> (CellReference, Int)? {
+    static func parseCellReference(_ ref: String) -> (CellReference, Int)? {
         guard let lastLetterIndex = ref.lastIndex(where: { $0.isLetter }) else { return nil }
         let separatorIndex = ref.index(after: lastLetterIndex)
         let letters = ref[..<separatorIndex]
@@ -1542,7 +1689,7 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
         return (CellReference(column, row), columnNumber)
     }
 
-    private static func columnLetters(_ number: Int) -> String {
+    static func columnLetters(_ number: Int) -> String {
         var n = number
         var scalars: [Character] = []
         while n > 0 {
@@ -1586,7 +1733,7 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
             // cell in this row". Previously such cells were silently dropped
             // (LibreOffice corpus row-index-1-based.xlsx lost 2 of 4 values).
             let ref: CellReference
-            if let refString = attributeDict["r"], let parsed = parseCellReference(refString) {
+            if let refString = attributeDict["r"], let parsed = Self.parseCellReference(refString) {
                 ref = parsed.0
                 lastColumnNumber = parsed.1
                 currentRowNumber = parsed.0.row
@@ -1682,6 +1829,518 @@ final class FastWorksheetParser: NSObject, XMLParserDelegate {
 // every target is resolved to a real archive entry path (no leading "/").
 // Shared strings / styles / worksheet decoding still go through CoreXLSX -- those
 // read fixed part paths and never touch relationships.
+// MARK: - Byte-level worksheet scanner
+//
+// Foundation's XMLParser costs ~12s for a 1.5M-cell sheet on an iPad 7 --
+// mostly per-element overhead (bridged NSString element names and a
+// [String: String] attribute dictionary for every <c>, <v> and <row>), not
+// the XML itself. This scanner walks the UTF-8 bytes directly and builds the
+// exact same FastWorksheet, driving the same state machine as
+// FastWorksheetParser's delegate methods (including its "currentElement is
+// never reset on an end tag" text-capture behaviour).
+//
+// It only handles what worksheet XML actually uses. Anything else -- a
+// DOCTYPE, a non-UTF-8 encoding, an unknown entity, mismatched tags, "<"
+// inside an attribute, a truncated document -- returns nil, and
+// FastWorksheetParser falls back to XMLParser, so an unusual file can only
+// get slower, never parsed differently. ReadExcelFastPathTests compares both
+// paths on hand-written edge cases and on the LibreOffice xlsx corpus.
+struct FastWorksheetByteScanner {
+    private enum Element {
+        case c, v, f, t, inlineString, row, phonetic, sheetData, mergeCell, sheetFormatPr, other
+    }
+
+    private let base: UnsafePointer<UInt8>
+    private let count: Int
+    private let progressInterval: Int
+    private let startTime: CFAbsoluteTime
+
+    // Mirrors FastWorksheetParser's stored properties one-to-one.
+    private var cells: [FastCell] = []
+    private var rowCount = 0
+    private var mergeCellRefs: [String] = []
+    private var defaultRowHeight: String?
+    private var inSheetData = false
+    private var currentRowNumber: UInt = 0
+    private var lastColumnNumber = 0
+    private var currentCell: FastCell?
+    private var currentElement: Element = .other
+    private var textBuffer = ""
+    private var inInlineString = false
+    private var inPhoneticRun = false
+    private var inlineBuffer = ""
+
+    // Element-name stack (byte ranges) for end-tag matching.
+    private var openTags: [(start: Int, length: Int)] = []
+    private var columnCache: [Int: ColumnReference] = [:]
+
+    // Attribute byte ranges for the tag currently being handled.
+    private var attrR: Range<Int>?
+    private var attrS: Range<Int>?
+    private var attrT: Range<Int>?
+    private var attrRef: Range<Int>?
+    private var attrDefaultRowHeight: Range<Int>?
+
+    static func scan(_ data: Data, progressInterval: Int, startTime: CFAbsoluteTime) -> FastWorksheet? {
+        data.withUnsafeBytes { raw -> FastWorksheet? in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress, raw.count > 0 else { return nil }
+            var scanner = FastWorksheetByteScanner(base: base, count: raw.count,
+                                                   progressInterval: progressInterval, startTime: startTime)
+            return scanner.run()
+        }
+    }
+
+    private init(base: UnsafePointer<UInt8>, count: Int, progressInterval: Int, startTime: CFAbsoluteTime) {
+        self.base = base
+        self.count = count
+        self.progressInterval = progressInterval
+        self.startTime = startTime
+    }
+
+    // MARK: Driver
+
+    private mutating func run() -> FastWorksheet? {
+        var i = 0
+        if count >= 3 && base[0] == 0xEF && base[1] == 0xBB && base[2] == 0xBF { i = 3 }
+        if count >= 2 && ((base[0] == 0xFE && base[1] == 0xFF) || (base[0] == 0xFF && base[1] == 0xFE)) { return nil }
+        var sawRoot = false
+
+        while i < count {
+            let lt = find(UInt8(ascii: "<"), from: i) ?? count
+            if lt > i {
+                guard handleText(i..<lt) else { return nil }
+            }
+            if lt >= count { break }
+            guard lt + 1 < count else { return nil }
+            let next = base[lt + 1]
+
+            if next == UInt8(ascii: "/") {
+                guard let end = parseEndTag(at: lt) else { return nil }
+                i = end
+            } else if next == UInt8(ascii: "?") {
+                guard let close = find("?>", from: lt + 2) else { return nil }
+                guard declarationEncodingIsUTF8(lt..<close) else { return nil }
+                i = close + 2
+            } else if next == UInt8(ascii: "!") {
+                if hasPrefix("<!--", at: lt) {
+                    guard let close = find("-->", from: lt + 4) else { return nil }
+                    i = close + 3
+                } else if hasPrefix("<![CDATA[", at: lt) {
+                    let bodyStart = lt + 9
+                    guard let close = find("]]>", from: bodyStart) else { return nil }
+                    handleCDATA(bodyStart..<close)
+                    i = close + 3
+                } else {
+                    return nil // DOCTYPE (may define entities) or something unexpected
+                }
+            } else {
+                guard let end = parseStartTag(at: lt) else { return nil }
+                sawRoot = true
+                i = end
+            }
+        }
+
+        guard sawRoot, openTags.isEmpty else { return nil }
+        return FastWorksheet(
+            cells: cells,
+            rowCount: rowCount,
+            mergeCells: mergeCellRefs.isEmpty
+                ? nil
+                : FastMergeCells(items: mergeCellRefs.map { FastMergeCell(reference: $0) }),
+            formatProperties: FastFormatProperties(defaultRowHeight: defaultRowHeight)
+        )
+    }
+
+    // MARK: Tags
+
+    private func isNameByte(_ b: UInt8) -> Bool {
+        !(b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == UInt8(ascii: "/") || b == UInt8(ascii: ">") || b == UInt8(ascii: "="))
+    }
+
+    private func isSpace(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D }
+
+    // Returns the index just past the tag's ">", or nil to bail.
+    private mutating func parseStartTag(at lt: Int) -> Int? {
+        var i = lt + 1
+        let nameStart = i
+        while i < count && isNameByte(base[i]) { i += 1 }
+        let nameLength = i - nameStart
+        guard nameLength > 0, i < count else { return nil }
+        let element = classify(nameStart, nameLength)
+
+        attrR = nil; attrS = nil; attrT = nil; attrRef = nil; attrDefaultRowHeight = nil
+        var selfClosing = false
+        while true {
+            while i < count && isSpace(base[i]) { i += 1 }
+            guard i < count else { return nil }
+            let b = base[i]
+            if b == UInt8(ascii: ">") { i += 1; break }
+            if b == UInt8(ascii: "/") {
+                guard i + 1 < count, base[i + 1] == UInt8(ascii: ">") else { return nil }
+                selfClosing = true
+                i += 2
+                break
+            }
+            let attrNameStart = i
+            while i < count && isNameByte(base[i]) { i += 1 }
+            let attrNameLength = i - attrNameStart
+            guard attrNameLength > 0 else { return nil }
+            while i < count && isSpace(base[i]) { i += 1 }
+            guard i < count, base[i] == UInt8(ascii: "=") else { return nil }
+            i += 1
+            while i < count && isSpace(base[i]) { i += 1 }
+            guard i < count else { return nil }
+            let quote = base[i]
+            guard quote == UInt8(ascii: "\"") || quote == UInt8(ascii: "'") else { return nil }
+            let valueStart = i + 1
+            guard let valueEnd = find(quote, from: valueStart) else { return nil }
+            // "<" is never legal inside an attribute value.
+            if contains(UInt8(ascii: "<"), in: valueStart..<valueEnd) { return nil }
+            recordAttribute(element, nameStart: attrNameStart, nameLength: attrNameLength, value: valueStart..<valueEnd)
+            i = valueEnd + 1
+        }
+
+        if !selfClosing { openTags.append((nameStart, nameLength)) }
+        guard didStart(element) else { return nil }
+        if selfClosing { didEnd(element) }
+        return i
+    }
+
+    private mutating func parseEndTag(at lt: Int) -> Int? {
+        var i = lt + 2
+        let nameStart = i
+        while i < count && isNameByte(base[i]) { i += 1 }
+        let nameLength = i - nameStart
+        while i < count && isSpace(base[i]) { i += 1 }
+        guard nameLength > 0, i < count, base[i] == UInt8(ascii: ">") else { return nil }
+        guard let open = openTags.popLast(), open.length == nameLength,
+              memcmp(base + open.start, base + nameStart, nameLength) == 0 else { return nil }
+        didEnd(classify(nameStart, nameLength))
+        return i + 1
+    }
+
+    // Local name (after any "prefix:"), like FastWorksheetParser.localName.
+    private func classify(_ start: Int, _ length: Int) -> Element {
+        var s = start
+        var n = length
+        var j = start + length - 1
+        while j >= start {
+            if base[j] == UInt8(ascii: ":") { s = j + 1; n = start + length - s; break }
+            j -= 1
+        }
+        func eq(_ lit: StaticString) -> Bool {
+            lit.utf8CodeUnitCount == n && memcmp(base + s, lit.utf8Start, n) == 0
+        }
+        switch n {
+        case 1:
+            switch base[s] {
+            case UInt8(ascii: "c"): return .c
+            case UInt8(ascii: "v"): return .v
+            case UInt8(ascii: "f"): return .f
+            case UInt8(ascii: "t"): return .t
+            default: return .other
+            }
+        case 2: return eq("is") ? .inlineString : .other
+        case 3: return eq("row") ? .row : (eq("rPh") ? .phonetic : .other)
+        case 9: return eq("sheetData") ? .sheetData : (eq("mergeCell") ? .mergeCell : .other)
+        case 13: return eq("sheetFormatPr") ? .sheetFormatPr : .other
+        default: return .other
+        }
+    }
+
+    // XMLParser's attributeDict is keyed by the qualified name as written, so
+    // only exact "r"/"s"/"t"/"ref"/"defaultRowHeight" count.
+    private mutating func recordAttribute(_ element: Element, nameStart: Int, nameLength: Int, value: Range<Int>) {
+        func named(_ lit: StaticString) -> Bool {
+            lit.utf8CodeUnitCount == nameLength && memcmp(base + nameStart, lit.utf8Start, nameLength) == 0
+        }
+        switch element {
+        case .row:
+            if named("r") { attrR = value }
+        case .c:
+            if named("r") { attrR = value } else if named("s") { attrS = value } else if named("t") { attrT = value }
+        case .mergeCell:
+            if named("ref") { attrRef = value }
+        case .sheetFormatPr:
+            if named("defaultRowHeight") { attrDefaultRowHeight = value }
+        default:
+            break
+        }
+    }
+
+    // MARK: State machine (same transitions as FastWorksheetParser)
+
+    private mutating func didStart(_ element: Element) -> Bool {
+        currentElement = element
+        switch element {
+        case .sheetData:
+            inSheetData = true
+        case .row:
+            if inSheetData {
+                rowCount += 1
+                if let r = attrR, let text = attributeString(r) {
+                    currentRowNumber = UInt(text) ?? currentRowNumber + 1
+                } else if attrR != nil {
+                    return false
+                } else {
+                    currentRowNumber = currentRowNumber + 1
+                }
+                lastColumnNumber = 0
+            }
+        case .c:
+            guard inSheetData else {
+                currentCell = nil
+                return true
+            }
+            let ref: CellReference
+            if let r = attrR, let parsed = cellReference(r) {
+                ref = parsed.0
+                lastColumnNumber = parsed.1
+                currentRowNumber = parsed.0.row
+            } else if currentRowNumber > 0,
+                      let column = ColumnReference(FastWorksheetParser.columnLetters(lastColumnNumber + 1)) {
+                lastColumnNumber += 1
+                ref = CellReference(column, currentRowNumber)
+            } else {
+                currentCell = nil
+                return true
+            }
+            var styleIndex: Int?
+            if let s = attrS {
+                guard let text = attributeString(s) else { return false }
+                styleIndex = Int(text)
+            }
+            var type: String?
+            if let t = attrT {
+                guard let text = attributeString(t) else { return false }
+                type = text
+            }
+            currentCell = FastCell(reference: ref, type: type, styleIndex: styleIndex, value: nil, formulaValue: nil)
+        case .v, .f, .t:
+            textBuffer = ""
+        case .inlineString:
+            inInlineString = true
+            inlineBuffer = ""
+        case .phonetic:
+            inPhoneticRun = true
+        case .mergeCell:
+            if let ref = attrRef {
+                guard let text = attributeString(ref) else { return false }
+                mergeCellRefs.append(text)
+            }
+        case .sheetFormatPr:
+            if let h = attrDefaultRowHeight {
+                guard let text = attributeString(h) else { return false }
+                defaultRowHeight = text
+            } else {
+                defaultRowHeight = nil
+            }
+        case .other:
+            break
+        }
+        return true
+    }
+
+    private mutating func didEnd(_ element: Element) {
+        switch element {
+        case .v:
+            currentCell?.value = textBuffer
+        case .f:
+            currentCell?.formulaValue = textBuffer.isEmpty ? nil : textBuffer
+        case .t:
+            if inInlineString && !inPhoneticRun {
+                inlineBuffer += textBuffer
+            }
+        case .phonetic:
+            inPhoneticRun = false
+        case .inlineString:
+            currentCell?.inlineText = inlineBuffer
+            inInlineString = false
+        case .c:
+            if let cell = currentCell {
+                cells.append(cell)
+                if cells.count % progressInterval == 0 {
+                    perfLog(String(format: "PERF FastWorksheetParser.progress: cells=%d elapsed=%.3fs (byteScanner)", cells.count, CFAbsoluteTimeGetCurrent() - startTime))
+                }
+            }
+            currentCell = nil
+        case .sheetData:
+            inSheetData = false
+        default:
+            break
+        }
+    }
+
+    private var capturingText: Bool {
+        currentElement == .v || currentElement == .f || (currentElement == .t && inInlineString)
+    }
+
+    private mutating func handleText(_ range: Range<Int>) -> Bool {
+        guard capturingText else {
+            // Still has to be well-formed: an unknown entity anywhere is a bail.
+            if contains(UInt8(ascii: "&"), in: range) {
+                return decodeText(range, attribute: false) != nil
+            }
+            return true
+        }
+        guard let text = decodeText(range, attribute: false) else { return false }
+        textBuffer += text
+        return true
+    }
+
+    private mutating func handleCDATA(_ range: Range<Int>) {
+        guard capturingText else { return }
+        textBuffer += normalizedNewlines(range)
+    }
+
+    // MARK: Cell references
+
+    private mutating func cellReference(_ range: Range<Int>) -> (CellReference, Int)? {
+        // Fast path: uppercase letters then digits, the form every mainstream
+        // producer writes. Anything else goes through the shared String parser.
+        var column = 0
+        var i = range.lowerBound
+        while i < range.upperBound, base[i] >= 65, base[i] <= 90 {
+            column = column * 26 + Int(base[i] - 64)
+            i += 1
+        }
+        var row: UInt = 0
+        let digitsStart = i
+        while i < range.upperBound, base[i] >= 48, base[i] <= 57, row < 1_000_000_000 {
+            row = row * 10 + UInt(base[i] - 48)
+            i += 1
+        }
+        if i == range.upperBound, i > digitsStart, digitsStart > range.lowerBound, column <= 16_384 {
+            let columnRef: ColumnReference
+            if let cached = columnCache[column] {
+                columnRef = cached
+            } else {
+                let letters = String(decoding: UnsafeBufferPointer(start: base + range.lowerBound, count: digitsStart - range.lowerBound), as: UTF8.self)
+                guard let made = ColumnReference(letters) else { return nil }
+                columnCache[column] = made
+                columnRef = made
+            }
+            return (CellReference(columnRef, row), column)
+        }
+        guard let text = attributeString(range) else { return nil }
+        return FastWorksheetParser.parseCellReference(text)
+    }
+
+    // MARK: Text decoding
+
+    private func attributeString(_ range: Range<Int>) -> String? {
+        decodeText(range, attribute: true)
+    }
+
+    // Entity references decoded; line endings normalized (\r\n and \r -> \n)
+    // as an XML parser does on input; in attribute values literal tab/newline
+    // also become spaces (attribute-value normalization), while characters
+    // written as character references are kept as-is. nil = unknown entity.
+    private func decodeText(_ range: Range<Int>, attribute: Bool) -> String? {
+        var needsSlowPath = false
+        for k in range where base[k] == UInt8(ascii: "&") || base[k] == 0x0D || (attribute && (base[k] == 0x0A || base[k] == 0x09)) {
+            needsSlowPath = true
+            break
+        }
+        if !needsSlowPath {
+            return String(decoding: UnsafeBufferPointer(start: base + range.lowerBound, count: range.count), as: UTF8.self)
+        }
+        var out = [UInt8]()
+        out.reserveCapacity(range.count)
+        var k = range.lowerBound
+        while k < range.upperBound {
+            let b = base[k]
+            if b == UInt8(ascii: "&") {
+                var semi = k + 1
+                while semi < range.upperBound && base[semi] != UInt8(ascii: ";") { semi += 1 }
+                guard semi < range.upperBound else { return nil }
+                guard let scalarBytes = decodeEntity((k + 1)..<semi) else { return nil }
+                out.append(contentsOf: scalarBytes)
+                k = semi + 1
+            } else if b == 0x0D {
+                out.append(attribute ? 0x20 : 0x0A)
+                k += (k + 1 < range.upperBound && base[k + 1] == 0x0A) ? 2 : 1
+            } else if attribute && (b == 0x0A || b == 0x09) {
+                out.append(0x20)
+                k += 1
+            } else {
+                out.append(b)
+                k += 1
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private func decodeEntity(_ range: Range<Int>) -> [UInt8]? {
+        let name = String(decoding: UnsafeBufferPointer(start: base + range.lowerBound, count: range.count), as: UTF8.self)
+        switch name {
+        case "lt": return [UInt8(ascii: "<")]
+        case "gt": return [UInt8(ascii: ">")]
+        case "amp": return [UInt8(ascii: "&")]
+        case "quot": return [UInt8(ascii: "\"")]
+        case "apos": return [UInt8(ascii: "'")]
+        default:
+            guard name.hasPrefix("#") else { return nil }
+            let digits = name.dropFirst()
+            let value: UInt32?
+            if digits.hasPrefix("x") || digits.hasPrefix("X") {
+                value = UInt32(digits.dropFirst(), radix: 16)
+            } else {
+                value = UInt32(digits, radix: 10)
+            }
+            guard let v = value, v != 0, let scalar = Unicode.Scalar(v) else { return nil }
+            return Array(String(Character(scalar)).utf8)
+        }
+    }
+
+    private func normalizedNewlines(_ range: Range<Int>) -> String {
+        var out = [UInt8]()
+        out.reserveCapacity(range.count)
+        var k = range.lowerBound
+        while k < range.upperBound {
+            if base[k] == 0x0D {
+                out.append(0x0A)
+                k += (k + 1 < range.upperBound && base[k + 1] == 0x0A) ? 2 : 1
+            } else {
+                out.append(base[k])
+                k += 1
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private func declarationEncodingIsUTF8(_ range: Range<Int>) -> Bool {
+        let decl = String(decoding: UnsafeBufferPointer(start: base + range.lowerBound, count: range.count), as: UTF8.self)
+        guard decl.hasPrefix("<?xml"), let enc = decl.range(of: "encoding") else { return true }
+        let rest = decl[enc.upperBound...].lowercased()
+        return rest.contains("utf-8") || rest.contains("utf8")
+    }
+
+    // MARK: Byte search
+
+    // Bounded to `range` -- an unbounded memchr here would rescan to the end of
+    // the document for every text gap that lacks the byte.
+    private func contains(_ byte: UInt8, in range: Range<Int>) -> Bool {
+        guard !range.isEmpty else { return false }
+        return memchr(base + range.lowerBound, Int32(byte), range.count) != nil
+    }
+
+    private func find(_ byte: UInt8, from start: Int) -> Int? {
+        guard start < count, let p = memchr(base + start, Int32(byte), count - start) else { return nil }
+        return base.distance(to: p.assumingMemoryBound(to: UInt8.self))
+    }
+
+    private func find(_ needle: StaticString, from start: Int) -> Int? {
+        guard start < count,
+              let p = memmem(base + start, count - start, needle.utf8Start, needle.utf8CodeUnitCount) else { return nil }
+        return base.distance(to: p.assumingMemoryBound(to: UInt8.self))
+    }
+
+    private func hasPrefix(_ lit: StaticString, at i: Int) -> Bool {
+        i + lit.utf8CodeUnitCount <= count && memcmp(base + i, lit.utf8Start, lit.utf8CodeUnitCount) == 0
+    }
+}
+
 struct XlsxWorkbookIndex {
     enum IndexError: Error {
         case notAnArchive

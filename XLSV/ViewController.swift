@@ -8259,20 +8259,22 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         var tempStr = "sin(PI/4)^2"//"3*(3^-1)"//"sin(PI/3+PI/6)"//"((sin3)^2+(cos3)^2)"//"1/((1-0)/(2-0))"//"((30+3)*23-3)/5-1"//30 3 + 23 3 - *  count the number of
         
         //prevent index corruption. start with long ones. B111,B11,B1...
-        let combined = zip(literalLocationInExcel, literalContent).sorted { $0.0.count > $1.0.count }
-        
-        let sortedCombined = combined.sorted { (a, b) -> Bool in
-            if a.0.count != b.0.count {
-                return a.0.count > b.0.count
-            }
-            return a.0 > b.0
-        }
-        
+        // Substitutes only the refs each formula actually contains (see
+        // FormulaRefIndex) -- same regex and same longest-first order as the
+        // old loop over every literal cell in the sheet, minus the guaranteed
+        // no-op pairs that made opening a formula-heavy file hang.
+        let literalIndicesByLoc = FormulaRefIndex.indicesByLocation(literalLocationInExcel)
+        let formulaIndicesByLoc = FormulaRefIndex.indicesByLocation(filteredLocationInExcel)
+
         //replaceing excelIndex with value if the value alredy exists
         for i in 0..<filteredContent.count {
             //Non Excel Function Expressions
             if !filteredContent[i].hasPrefix("=SUM(") && !filteredContent[i].hasPrefix("=AVERAGE(") && !filteredContent[i].hasPrefix("=MIN(") && !filteredContent[i].hasPrefix("=MAX("){
-                for (location, content) in sortedCombined {
+                let refs = FormulaRefIndex.tokens(in: filteredContent[i])
+                    .filter { literalIndicesByLoc[$0] != nil }
+                    .sorted(by: FormulaRefIndex.prepassOrder)
+                for location in refs {
+                    let content = literalContent[literalIndicesByLoc[location]![0]]
                     let pattern = "\\b\(location)\\b"
                     //replace only perfect match C11 not C1
                     filteredContent[i] = filteredContent[i].replacingOccurrences(
@@ -8283,7 +8285,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 }
             }
         }
-        
+
         let cs = CalculationService()
         
         
@@ -8293,7 +8295,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             dependencies[i] = Set()
             let cellRefs = extractCellIndices(from: filteredContent[i].replacingOccurrences(of: "=", with: ""))
             for ref in cellRefs {
-                if let refIdx = filteredLocationInExcel.firstIndex(of: ref) {
+                if let refIdx = formulaIndicesByLoc[ref]?.first {
                     dependencies[i]?.insert(refIdx)
                 }
             }
@@ -8328,20 +8330,27 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 filteredResult[i] = "error"
                 
                 var currentFormula = filteredContent[i].replacingOccurrences(of: "=", with: "")
-                
-                for j in 0..<literalLocationInExcel.count {
+
+                // Only the literal/formula cells this formula references (see
+                // FormulaRefIndex), visited in the same ascending-index order
+                // the old every-cell loops used.
+                let literalHits = FormulaRefIndex.tokens(in: currentFormula)
+                    .flatMap { literalIndicesByLoc[$0] ?? [] }.sorted()
+                for j in literalHits {
                     let val = literalContent[j]
                     if Double(val) != nil {
                         currentFormula = applyValue(formula: currentFormula, ref: literalLocationInExcel[j], value: val)
                     }
                 }
-                
-                for j in 0..<filteredResult.count {
+
+                let formulaHits = FormulaRefIndex.tokens(in: currentFormula)
+                    .flatMap { formulaIndicesByLoc[$0] ?? [] }.sorted()
+                for j in formulaHits {
                     if calculated.contains(j), let val = Double(filteredResult[j]) {
                         currentFormula = applyValue(formula: currentFormula, ref: filteredLocationInExcel[j], value: String(val))
                     }
                 }
-                
+
                 // Check if formula has already been fully resolved to a numeric value (e.g., "=B1" -> "1")
                 if let numericValue = Double(currentFormula) {
                     filteredResult[i] = String(numericValue)

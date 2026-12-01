@@ -1157,3 +1157,45 @@ final class ASTCalculationService: Sendable {
      CalculationService.printAST(for: "2+3*4")
  }
  */
+
+// Cell-reference lookups for calculatormode_update_main (ViewController and
+// FileFillViewController). The recalculation used to substitute values by
+// looping over EVERY literal cell (and every formula cell) for EVERY formula,
+// building and running one regex per pair -- O(formulas * cells) regex runs,
+// which on a 3,000-row sheet with one formula per row (~126M regex runs)
+// never finished loading. These helpers find the refs a formula actually
+// contains (same [A-Z]+[0-9]+ token pattern as extractCellIndices) so callers
+// only touch those cells.
+//
+// Coverage argument: every match of the callers' "\bREF\b" / "\bREF(?!\d)"
+// patterns starts at a word boundary and is a maximal letters+digits run, so
+// it is also one of the tokens returned here -- restricting substitution to
+// these tokens skips only guaranteed no-op replacements.
+enum FormulaRefIndex {
+    private static let tokenRegex = try! NSRegularExpression(pattern: "[A-Z]+[0-9]+")
+
+    static func tokens(in formula: String) -> Set<String> {
+        let ns = formula as NSString
+        let matches = tokenRegex.matches(in: formula, range: NSRange(location: 0, length: ns.length))
+        return Set(matches.map { ns.substring(with: $0.range) })
+    }
+
+    // Location -> every index holding it, ascending, so callers can replay
+    // the original loops' index order over just the matching entries.
+    static func indicesByLocation(_ locations: [String]) -> [String: [Int]] {
+        var map: [String: [Int]] = [:]
+        map.reserveCapacity(locations.count)
+        for (idx, loc) in locations.enumerated() {
+            map[loc, default: []].append(idx)
+        }
+        return map
+    }
+
+    // Order the old literal-substitution pre-pass iterated in: longest
+    // location first (so B111 is replaced before B11 before B1), ties broken
+    // by descending string.
+    static func prepassOrder(_ a: String, _ b: String) -> Bool {
+        if a.count != b.count { return a.count > b.count }
+        return a > b
+    }
+}
