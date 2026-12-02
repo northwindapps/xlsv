@@ -69,6 +69,10 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     private let localJsonSaveQueue = DispatchQueue(label: "com.xlsv.viewcontroller.localJsonSave")
 
     var KEYBOARDLOCATION:CGFloat = 0.0
+    // Input bar placement -- see Datainputview.placementFrame.
+    private var lastKeyboardFrame: CGRect? // screen coordinates, from UIKeyboardWillChangeFrame
+    private var inputBarMovedByUser = false // iPad: dragged by hand, leave it there
+    private var isRotating = false
     @objc var List: Array<AnyObject> = []
     
     var location = [String]()
@@ -2512,6 +2516,8 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         undoStack.onChange = { [weak self] in self?.updateUndoRedoButtons() }
         updateUndoRedoButtons()
         self.view.addSubview(datainputview)
+        inputBarMovedByUser = false
+        positionInputBar()
 
         
         
@@ -2528,6 +2534,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         
         if gesture.state == .began {
             targetView.translatesAutoresizingMaskIntoConstraints = true
+            inputBarMovedByUser = true
         }
         
         if gesture.state == .changed {
@@ -3224,6 +3231,13 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             self,
             selector: #selector(keyboardWillHide),
             name: NSNotification.Name.UIKeyboardWillHide,
+            object: nil
+        )
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(keyboardWillChangeFrame(_:)),
+            name: NSNotification.Name.UIKeyboardWillChangeFrame,
             object: nil
         )
 
@@ -8530,6 +8544,12 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     
     
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        isRotating = true
+        coordinator.animate(alongsideTransition: nil) { _ in
+            self.isRotating = false
+            self.positionInputBar()
+        }
         if UIDevice.current.orientation.isLandscape {
             
             orientaion = "L"
@@ -8870,12 +8890,45 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         }
     }
     
-    @objc func keyboardWillHide(_ notification: Notification) {
-        if datainputview != nil{
-            if pastemode == false && getRefmode == false{
-                terminate()
-            }
+    @objc func keyboardWillChangeFrame(_ notification: Notification) {
+        guard let value = notification.userInfo?[UIKeyboardFrameEndUserInfoKey] as? NSValue else { return }
+        lastKeyboardFrame = value.cgRectValue
+        let duration = (notification.userInfo?[UIKeyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
+        positionInputBar(animationDuration: duration)
+    }
 
+    // Moves the open input bar to just above the keyboard (or to the bottom
+    // of the screen when there is no on-screen keyboard). Called when the bar
+    // opens, whenever the keyboard frame changes, and after a rotation.
+    private func positionInputBar(animationDuration: TimeInterval = 0) {
+        guard datainputview != nil, datainputview.superview != nil, !inputBarMovedByUser else { return }
+        let frame = Datainputview.placementFrame(size: datainputview.bounds.size,
+                                                 x: datainputview.frame.minX,
+                                                 keyboardFrameInScreen: lastKeyboardFrame,
+                                                 in: view)
+        if animationDuration > 0 {
+            UIView.animate(withDuration: animationDuration) { self.datainputview.frame = frame }
+        } else {
+            datainputview.frame = frame
+        }
+    }
+
+    @objc func keyboardWillHide(_ notification: Notification) {
+        // The keyboard hides and comes back during a rotation; keep the bar
+        // open (it is repositioned when the rotation finishes).
+        if isRotating { return }
+        // Only close the bar when its text field actually lost focus (e.g. the
+        // iPad hide-keyboard key). With a hardware keyboard, iOS posts
+        // keyboard-will-hide right as the field becomes first responder (the
+        // on-screen keyboard is suppressed), which used to close the bar the
+        // moment it opened. Checked on the next run-loop turn: a real dismissal
+        // posts this while the field is still mid-resign.
+        DispatchQueue.main.async {
+            if self.datainputview != nil, !self.datainputview.stringbox.isFirstResponder {
+                if self.pastemode == false && self.getRefmode == false {
+                    self.terminate()
+                }
+            }
         }
         settingCellSelected = false
     }

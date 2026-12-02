@@ -182,3 +182,23 @@ class Datainputview: UIView {
     }
     
 }
+
+extension Datainputview {
+    // Where the input bar goes: directly above the on-screen keyboard when the
+    // keyboard overlaps `container`, otherwise at the bottom of the container's
+    // safe area. The old placement used only the last keyboard *height* and a
+    // hard-coded y = 200 fallback, so with no on-screen keyboard (e.g. an
+    // iPhone with a hardware keyboard) the bar landed mid-grid on top of the
+    // cell being edited, and it never moved when the keyboard changed height.
+    static func placementFrame(size: CGSize, x: CGFloat, keyboardFrameInScreen: CGRect?, in container: UIView) -> CGRect {
+        var bottom = container.bounds.maxY - container.safeAreaInsets.bottom
+        if let keyboard = keyboardFrameInScreen, keyboard.height > 0, let window = container.window {
+            let keyboardInContainer = container.convert(keyboard, from: window.screen.coordinateSpace)
+            if keyboardInContainer.minY < container.bounds.maxY {
+                bottom = min(bottom, keyboardInContainer.minY)
+            }
+        }
+        let y = max(container.safeAreaInsets.top, bottom - size.height)
+        return CGRect(x: x, y: y, width: size.width, height: size.height)
+    }
+}
