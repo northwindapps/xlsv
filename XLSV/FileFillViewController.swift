@@ -816,6 +816,35 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     // whenever a different sheet's data loads (see isExcelSheetData). The count-based
     // checks above can't detect that -- a same-size sheet swap leaves the old sheet's
     // key->index mappings in place -- so any full reassignment must invalidate all four.
+    // Called by the import screen right before it replaces this screen with a
+    // new one for the imported file. The new screen loads its sheet while this
+    // one is still alive (it is only freed once the window's root has been
+    // swapped, after that load), so for a large sheet both copies sat in
+    // memory at once -- ~25 per-cell arrays of 1.4M entries each -- and iOS
+    // killed the app partway through reading the imported file on an iPad 7.
+    // This screen is fully covered by the import screen at that point and is
+    // never shown again, so drop its per-cell data now. The grid is hidden so
+    // nothing asks it for cells built from the emptied arrays.
+    func releaseSheetDataBeforeReplacement() {
+        myCollectionView?.isHidden = true
+        let perCell: [ReferenceWritableKeyPath<FileFillViewController, [String]>] = [
+            \.content, \.location, \.locationInExcel, \.tcolor, \.textsize, \.bgcolor,
+            \.cellStyleId, \.cellFormulaXml, \.cellBold, \.cellItalic, \.cellFontName,
+            \.cellUnderline, \.cellStrike, \.cellBorderLeftStyle, \.cellBorderLeftColor,
+            \.cellBorderRightStyle, \.cellBorderRightColor, \.cellBorderTopStyle,
+            \.cellBorderTopColor, \.cellBorderBottomStyle, \.cellBorderBottomColor,
+            \.cellHorizontalAlign, \.cellVerticalAlign, \.cellWrapText,
+            \.f_content, \.f_calculated, \.f_location_alphabet, \.f_location, \.changeaffected,
+        ]
+        for keyPath in perCell {
+            self[keyPath: keyPath] = []
+        }
+        cfLooks = [:]
+        typedValueByKey.removeAll()
+        undoStack.clear()
+        invalidateAllRenderIndexCaches()
+    }
+
     private func invalidateAllRenderIndexCaches() {
         locationIndexCacheCount = -1
         fLocationIndexCacheCount = -1
@@ -2211,31 +2240,9 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         }
         let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
 
-        if isExcel {
-            let dateFormatter = DateFormatter()
-            dateFormatter.dateFormat = "MM-dd-yyyy HH:mm"
-
-            let dict: [String: Any] = [
-                "filename": "sheet" + String(idx) + ".xml",
-                "date": dateFormatter.string(from: Date()),
-                "content": content,
-                "location": location,
-                "fontsize": textsize,
-                "fontcolor": tcolor,
-                "bgcolor": bgcolor,
-                "styleId": cellStyleId,
-                "formulaXml": cellFormulaXml,
-                "rowsize": ROWSIZE,
-                "columnsize": COLUMNSIZE,
-                "customcellWidth": appd.customSizedWidth,
-                "customcellHeight": appd.customSizedHeight,
-                "ccwLocation": appd.cswLocation,
-                "cchLocation": appd.cshLocation,
-                "formulaResult": [String](),
-                "inputOrder": [String]()
-            ]
-            ReadWriteJSON().saveJsonFile(source: dict, title: "sheet" + String(idx) + ".xml")
-        }
+        // xlsx sheets no longer keep a JSON copy (see ReadWriteJSON's
+        // handOffWithoutSaving): this used to re-serialize the whole sheet
+        // here on every committed edit, only for the next open to overwrite it.
 
         let __initSheetDataStart = CFAbsoluteTimeGetCurrent()
         // skipRescan: true -- this is the post-single-cell-edit fast path, and
@@ -2958,7 +2965,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         targetViewController.modalPresentationStyle = .fullScreen
         print("go to setting view")
       
-        self.saveAsLocalJson(filename: "csv_sheet1")
+        // CSV-only: csv_sheet1 is CSV's working copy. Unguarded, this also ran for xlsx sheets (~4s on a 1.4M-cell sheet: empty-cell filter + full JSON write) and overwrote the CSV copy with xlsx data.
+        if !isExcel { self.saveAsLocalJson(filename: "csv_sheet1") }
         // Present the target view controller after LoadingFileController's view has appeared
         DispatchQueue.main.async {
             self.present(targetViewController, animated: true, completion: nil)
@@ -3434,30 +3442,10 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     @objc func cellSizePatchClose(_ sender: UIButton) {
         let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
 
-        if isExcel {
-            let dateFormatter = DateFormatter()
-            dateFormatter.dateFormat = "MM-dd-yyyy HH:mm"
-            let dict: [String: Any] = [
-                "filename": "sheet" + String(appd.wsSheetIndex) + ".xml",
-                "date": dateFormatter.string(from: Date()),
-                "content": content,
-                "location": location,
-                "fontsize": textsize,
-                "fontcolor": tcolor,
-                "bgcolor": bgcolor,
-                "styleId": cellStyleId,
-                "formulaXml": cellFormulaXml,
-                "rowsize": ROWSIZE,
-                "columnsize": COLUMNSIZE,
-                "customcellWidth": appd.customSizedWidth,
-                "customcellHeight": appd.customSizedHeight,
-                "ccwLocation": appd.cswLocation,
-                "cchLocation": appd.cshLocation,
-                "formulaResult": [String](),
-                "inputOrder": [String]()
-            ]
-            ReadWriteJSON().saveJsonFile(source: dict, title: "sheet" + String(appd.wsSheetIndex) + ".xml")
-        } else {
+        // xlsx sheets no longer keep a JSON copy (see ReadWriteJSON's
+        // handOffWithoutSaving) -- the next open re-reads sizes from the .xlsx.
+        // CSV's JSON is its working copy, so it is still saved.
+        if !isExcel {
             saveAsLocalJson(filename: "csv_sheet1")
         }
 
@@ -5346,27 +5334,26 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         UserDefaults.standard.set(height, forKey: "GLOBAL_CELL_HEIGHT")
         UserDefaults.standard.set(indexSize, forKey: "GLOBAL_INDEX_SIZE")
 
-        appd.cswLocation.removeAll()
-        appd.customSizedWidth.removeAll()
-        appd.cshLocation.removeAll()
-        appd.customSizedHeight.removeAll()
-
+        // Only the default cell size changed, so only the layout needs
+        // rebuilding. This used to clear the per-column/row custom sizes and
+        // then reload the whole sheet from disk (loadExcelSheet: parse, JSON
+        // write, unzip, recalc -- ~12s for a 1.4M-cell sheet) -- which read
+        // those same custom sizes straight back from the file, so they came
+        // back anyway. The reload ran while the current sheet was still in
+        // memory, roughly doubling peak memory: on an iPad 7 with a 1.4M-cell
+        // sheet it ended in an allocation failure or a jetsam kill. Keeping
+        // the custom sizes and rebuilding the layout gives the same result.
         appd.collectionViewCellSizeChanged = 1
 
         DispatchQueue.main.async {
-//                self.present(targetViewController, animated: true, completion: nil)
-            self.loadExcelSheet(idx: appd.wsSheetIndex){
-                // Assuming `collectionView` is your UICollectionView instance
-                if let customLayout = self.myCollectionView.collectionViewLayout as? CustomCollectionViewLayout {
-                    customLayout.resetCellAttrsDictionaryItemZindex()
-                    customLayout.prepare()
-                    customLayout.invalidateLayout() // Call the method on the instance
-                    self.myCollectionView.reloadData()
-                } else {
-                    print("CustomCollectionViewLayout is not set as the current layout")
-                }
+            if let customLayout = self.myCollectionView.collectionViewLayout as? CustomCollectionViewLayout {
+                customLayout.resetCellAttrsDictionaryItemZindex()
+                customLayout.prepare()
+                customLayout.invalidateLayout() // Call the method on the instance
+                self.myCollectionView.reloadData()
+            } else {
+                print("CustomCollectionViewLayout is not set as the current layout")
             }
-            
         }
     }
 
@@ -5389,7 +5376,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         myCollectionView.isUserInteractionEnabled = true
         cellSizeSlicer.value = slider.value
         applyGlobalCellSizeSliderValue(slider.value)
-        saveAsLocalJson(filename: "csv_sheet1")
+        // CSV-only: csv_sheet1 is CSV's working copy. Unguarded, this also ran for xlsx sheets (~4s on a 1.4M-cell sheet: empty-cell filter + full JSON write) and overwrote the CSV copy with xlsx data.
+        if !isExcel { saveAsLocalJson(filename: "csv_sheet1") }
     }
 
     private func installCellSizePopupButton() {
@@ -6096,7 +6084,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         
 //        if selectedSheet >= 0{
         //if selectedSheet >= localFileNames.startIndex && selectedSheet < localFileNames.endIndex{
-            saveAsLocalJson(filename: "csv_sheet1")
+            // CSV-only: csv_sheet1 is CSV's working copy. Unguarded, this also ran for xlsx sheets (~4s on a 1.4M-cell sheet: empty-cell filter + full JSON write) and overwrote the CSV copy with xlsx data.
+            if !isExcel { saveAsLocalJson(filename: "csv_sheet1") }
         //}
         
         
@@ -6190,7 +6179,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         
 //        if selectedSheet >= 0{
         //if selectedSheet >= localFileNames.startIndex && selectedSheet < localFileNames.endIndex{
-            saveAsLocalJson(filename: "csv_sheet1")
+            // CSV-only: csv_sheet1 is CSV's working copy. Unguarded, this also ran for xlsx sheets (~4s on a 1.4M-cell sheet: empty-cell filter + full JSON write) and overwrote the CSV copy with xlsx data.
+            if !isExcel { saveAsLocalJson(filename: "csv_sheet1") }
         //}
         
         
@@ -9105,7 +9095,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         changeaffected.removeAll()
 //        if selectedSheet >= 0{
         if selectedSheet >= localFileNames.startIndex && selectedSheet < localFileNames.endIndex{
-            saveAsLocalJson(filename: "csv_sheet1")//localFileNames[selectedSheet])
+            // CSV-only: csv_sheet1 is CSV's working copy. Unguarded, this also ran for xlsx sheets (~4s on a 1.4M-cell sheet: empty-cell filter + full JSON write) and overwrote the CSV copy with xlsx data.
+            if !isExcel { saveAsLocalJson(filename: "csv_sheet1") } //localFileNames[selectedSheet])
         }
         self.customview3.removeFromSuperview()
     }

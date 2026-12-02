@@ -35,30 +35,52 @@ class ReadWriteJSON {
     var cchLocation = [Int]()
     var formulaResult = [String]()
     
-    // In-memory copy of the dictionary readExcel2 just wrote, so the
-    // readJsonFile(title:) that loadExcelSheet's isExcelSheetData does right
-    // afterwards can skip re-parsing the file it was serialized into (~2.1s
-    // for a 1.4M-cell sheet on an iPad 7). Used at most once, and only while
-    // the file on disk is still exactly the one just written (same file
-    // identity, size and modification date) -- other code writes these files
-    // directly, and any such write in between makes the read go to disk.
+    // xlsx sheets no longer get a JSON file on disk. The .xlsx is the working
+    // copy and is re-parsed on every open, and the sheetN.xml JSON written on
+    // open (~2.3s for a 1.4M-cell sheet on an iPad 7) and rewritten on every
+    // edit was overwritten by the next open before anything read it. readExcel2
+    // now hands its parsed dictionary straight to the readJsonFile(title:) that
+    // loadExcelSheet's isExcelSheetData does next, without writing it. Used at
+    // most once. CSV ("csv_sheet1") still uses the file: there it IS the
+    // working copy.
     private struct ImmediateReadHandOff {
         let path: String
         let dict: [String: Any]
-        let stamp: [String]
     }
     private static var immediateReadHandOff: ImmediateReadHandOff?
     private static let handOffLock = NSLock()
 
-    private static func fileStamp(_ path: String) -> [String]? {
-        guard let attr = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
-        return ["\(attr[.systemFileNumber] ?? "-")",
-                "\(attr[.size] ?? "-")",
-                "\((attr[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? -1)"]
+    private func jsonFilePath(title: String) -> URL {
+        var filePath = getDocumentsDirectory().appendingPathComponent("/" + title)
+        if filePath.pathExtension != "xml" {
+            filePath.appendPathExtension("xml")
+        }
+        return filePath
+    }
+
+    // Hands `source` to the next readJsonFile(title:) without writing a file.
+    // A leftover file from an older version is deleted, so nothing can read a
+    // stale copy of the sheet.
+    func handOffWithoutSaving(source: Dictionary<String, Any>, title: String) {
+        let filePath = jsonFilePath(title: title)
+        if FileManager.default.fileExists(atPath: filePath.path) {
+            deleteJsonFile(title: title)
+        }
+        ReadWriteJSON.handOffLock.lock()
+        ReadWriteJSON.immediateReadHandOff = ImmediateReadHandOff(path: filePath.path, dict: source)
+        ReadWriteJSON.handOffLock.unlock()
+    }
+
+    private func takeHandOff(path: String) -> [String: Any]? {
+        ReadWriteJSON.handOffLock.lock()
+        defer { ReadWriteJSON.handOffLock.unlock() }
+        guard let handOff = ReadWriteJSON.immediateReadHandOff, handOff.path == path else { return nil }
+        ReadWriteJSON.immediateReadHandOff = nil
+        return handOff.dict
     }
 
     //https://stackoverflow.com/questions/28768015/how-to-save-an-array-as-a-json-file-in-swift
-    func saveJsonFile(source:Dictionary<String, Any>, title :String, keepForImmediateRead: Bool = false){
+    func saveJsonFile(source:Dictionary<String, Any>, title :String){
         let __saveJsonFileStart = CFAbsoluteTimeGetCurrent()
         let pathDirectory = getDocumentsDirectory()
         
@@ -126,14 +148,8 @@ class ReadWriteJSON {
         }
         perfLog(String(format: "PERF saveJsonFile.setAttributes: %.3fs", CFAbsoluteTimeGetCurrent() - __setAttributesStart))
 
-        // Taken after setAttributes, which rewrites the modification date.
-        ReadWriteJSON.handOffLock.lock()
-        if keepForImmediateRead, let stamp = ReadWriteJSON.fileStamp(filePath.path) {
-            ReadWriteJSON.immediateReadHandOff = ImmediateReadHandOff(path: filePath.path, dict: source, stamp: stamp)
-        } else {
-            ReadWriteJSON.immediateReadHandOff = nil
-        }
-        ReadWriteJSON.handOffLock.unlock()
+        // A real write supersedes any pending hand-off for the same file.
+        _ = takeHandOff(path: filePath.path)
         perfLog(String(format: "PERF saveJsonFile.total: %.3fs title=%@", CFAbsoluteTimeGetCurrent() - __saveJsonFileStart, title))
     }
     
@@ -148,22 +164,13 @@ class ReadWriteJSON {
         }
         let fileManager = FileManager.default
         print("readFile",filePath)
-        if fileManager.fileExists(atPath: filePath.path){
+        let handedOff = takeHandOff(path: filePath.path)
+        if handedOff != nil || fileManager.fileExists(atPath: filePath.path){
             
             do {
-                ReadWriteJSON.handOffLock.lock()
-                var handedOff: [String: Any]?
-                if let handOff = ReadWriteJSON.immediateReadHandOff, handOff.path == filePath.path {
-                    if ReadWriteJSON.fileStamp(filePath.path) == handOff.stamp {
-                        handedOff = handOff.dict
-                    }
-                    ReadWriteJSON.immediateReadHandOff = nil
-                }
-                ReadWriteJSON.handOffLock.unlock()
-
                 let dict: Dictionary<String, Any>?
                 if let handedOff = handedOff {
-                    perfLog("PERF readJsonFile: used in-memory copy of the file just written")
+                    perfLog("PERF readJsonFile: used in-memory sheet data (no JSON file)")
                     dict = handedOff
                 } else {
                     let data = try Data(contentsOf: filePath, options: [])

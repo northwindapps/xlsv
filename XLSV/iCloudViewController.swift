@@ -465,6 +465,14 @@ class iCloudViewController: UIViewController,UIDocumentMenuDelegate,UIDocumentPi
         guard let appDelegate = UIApplication.shared.delegate as? AppDelegate,
               let window = appDelegate.window else { return }
         iCloudViewController.importMark("swap.begin")
+        // The screen this import replaces would otherwise keep its whole sheet
+        // in memory until after the new screen has loaded the imported one.
+        if let replaced = presentingViewController as? FileFillViewController {
+            replaced.releaseSheetDataBeforeReplacement()
+        } else if let replaced = presentingViewController as? ViewController {
+            replaced.releaseSheetDataBeforeReplacement()
+        }
+        iCloudViewController.importMark("swap.releasedOldSheet")
         let previousRoot = window.rootViewController
         UIView.transition(with: window, duration: 0.3, options: .transitionCrossDissolve, animations: {
             window.rootViewController = rootViewController

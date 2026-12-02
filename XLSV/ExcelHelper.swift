@@ -709,11 +709,10 @@ class ExcelHelper{
 
                print(String(format: "PERF readExcel2.finalLoopsAndDictBuild: %.3fs", CFAbsoluteTimeGetCurrent() - __tFinalLoopsStart))
                let __tSaveJsonStart = CFAbsoluteTimeGetCurrent()
-               let test = ReadWriteJSON()
-               print("savingImportJSON")
-               // loadExcelSheet reads this straight back (isExcelSheetData) --
-               // let that read use the in-memory dict, see ImmediateReadHandOff.
-               test.saveJsonFile(source: dict, title: "sheet" + String(wsIndex) + ".xml", keepForImmediateRead: true)
+               // No JSON file for xlsx sheets any more: hand the parsed data
+               // straight to loadExcelSheet's isExcelSheetData read (see
+               // ReadWriteJSON.handOffWithoutSaving).
+               ReadWriteJSON().handOffWithoutSaving(source: dict, title: "sheet" + String(wsIndex) + ".xml")
                print(String(format: "PERF readExcel2.saveJsonFile: %.3fs", CFAbsoluteTimeGetCurrent() - __tSaveJsonStart))
                //this library is too slow, abound it in the next version
 

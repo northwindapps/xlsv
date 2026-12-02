@@ -1111,28 +1111,38 @@ final class JsonHandOffTests: XCTestCase {
          "formulaResult": [String](), "inputOrder": [String]()]
     }
 
-    private func snapshot(_ r: ReadWriteJSON) -> String {
-        "\(r.content)|\(r.location)|\(r.fontsize)|\(r.fontcolor)|\(r.bgcolor)|\(r.styleId)|\(r.formulaXml)|\(r.rowsize)|\(r.columnsize)|\(r.customcellWidth)|\(r.customcellHeight)|\(r.ccwLocation)|\(r.cchLocation)"
+    private var jsonPath: String {
+        ReadWriteJSON().getDocumentsDirectory().appendingPathComponent(title).path
     }
 
-    func testHandOffMatchesDiskRead() {
-        ReadWriteJSON().saveJsonFile(source: sampleDict("x"), title: title, keepForImmediateRead: true)
-        let viaHandOff = ReadWriteJSON()
-        XCTAssertTrue(viaHandOff.readJsonFile(title: title))
-        let fromDisk = ReadWriteJSON() // hand-off already consumed -> disk
-        XCTAssertTrue(fromDisk.readJsonFile(title: title))
-        XCTAssertEqual(snapshot(viaHandOff), snapshot(fromDisk))
-        XCTAssertEqual(viaHandOff.content.last, "a\"b\\c\n")
-    }
-
-    func testHandOffIgnoredWhenFileRewritten() throws {
-        ReadWriteJSON().saveJsonFile(source: sampleDict("old"), title: title, keepForImmediateRead: true)
-        let path = ReadWriteJSON().getDocumentsDirectory().appendingPathComponent(title)
-        let newer = try JSONSerialization.data(withJSONObject: sampleDict("new"))
-        try newer.write(to: path, options: .atomic)
+    func testHandOffDeliversDataWithoutWritingAFile() {
+        ReadWriteJSON().handOffWithoutSaving(source: sampleDict("x"), title: title)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: jsonPath), "xlsx sheets get no JSON file")
         let r = ReadWriteJSON()
         XCTAssertTrue(r.readJsonFile(title: title))
-        XCTAssertEqual(r.content[3], "new")
+        XCTAssertEqual(r.content, ["1", "Tokyo", "=A1+1", "x", "日本語", "a\"b\\c\n"])
+        XCTAssertEqual(r.styleId, ["", "3", "", "", "1", ""])
+        XCTAssertEqual(r.rowsize, 12)
+        XCTAssertEqual(r.cchLocation, [2, 7])
+        XCTAssertFalse(ReadWriteJSON().readJsonFile(title: title), "used once, and there is no file behind it")
+    }
+
+    func testHandOffRemovesStaleFileFromOlderVersion() {
+        ReadWriteJSON().saveJsonFile(source: sampleDict("stale"), title: title)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: jsonPath))
+        ReadWriteJSON().handOffWithoutSaving(source: sampleDict("fresh"), title: title)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: jsonPath))
+        let r = ReadWriteJSON()
+        XCTAssertTrue(r.readJsonFile(title: title))
+        XCTAssertEqual(r.content[3], "fresh")
+    }
+
+    func testRealSaveSupersedesHandOff() {
+        ReadWriteJSON().handOffWithoutSaving(source: sampleDict("handed"), title: title)
+        ReadWriteJSON().saveJsonFile(source: sampleDict("saved"), title: title)
+        let r = ReadWriteJSON()
+        XCTAssertTrue(r.readJsonFile(title: title))
+        XCTAssertEqual(r.content[3], "saved")
     }
 }
 
