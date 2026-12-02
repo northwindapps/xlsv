@@ -3219,15 +3219,11 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         bannerview.adUnitID = "ca-app-pub-5284441033171047/5452654189"
         #endif
         bannerview.rootViewController = self
-        // AdMob disabled for now: no ad request is made, so the banner stays
-        // hidden (isHidden = true above). Uncomment to re-enable. While this
-        // was on, Release builds installed for on-device testing served the
-        // real ad unit, not the test one.
         // Launching with -noAds (e.g. for App Store screenshots) skips the
         // request, so the banner stays hidden.
-        // if !ProcessInfo.processInfo.arguments.contains("-noAds") {
-        //     bannerview.load(Request())
-        // }
+        if !ProcessInfo.processInfo.arguments.contains("-noAds") {
+            bannerview.load(Request())
+        }
         
         Thread.sleep(forTimeInterval: 0.5)
         let pointA = CGPoint.init(x: 600, y: 600)
