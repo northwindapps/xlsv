@@ -7579,29 +7579,23 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
         if isExcel {
-            // Structural sheet operation reading straight off disk below --
-            // must see any not-yet-flushed edits first (see PendingXlsxChangeSet.swift).
+            // Structural sheet operation reading straight off disk -- must see
+            // any not-yet-flushed edits first (see PendingXlsxChangeSet.swift).
             flushPendingXlsxChangesIfNeeded()
 
             let sheetIdx = Int(appd.sheetNameIds[self.currentFileNameCollectionViewIdx.item])
             appd.wsSheetIndex = sheetIdx!
-            let service = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
-            
-            
-            let rlt = service.testGetSheetDataBox(fp: appd.imported_xlsx_file_path.isEmpty ? "" : appd.imported_xlsx_file_path)
-            
-            
-            if rlt == nil{
-                print("Error: sheetData is nil")
-                return
-            }
-            excelAddSheet(filename: filename,copySheetData: rlt!)
+            // The whole sheet is copied (SheetDuplicator): column widths,
+            // views, page setup, tables. The loaded sheet's real archive path
+            // when known, else the sheetN.xml naming the rest of the app uses.
+            let source = appd.loadedSheetArchivePath.isEmpty
+                ? "xl/worksheets/sheet\(appd.wsSheetIndex).xml"
+                : appd.loadedSheetArchivePath
+            excelAddSheet(filename: filename, duplicateSourcePath: source)
         }
-        
-        
     }
     
-    func excelAddSheet(filename:String = "", copySheetData:String = "")
+    func excelAddSheet(filename:String = "", duplicateSourcePath: String? = nil)
     {
         let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
         if isExcel {
@@ -7637,16 +7631,25 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                     name = dateFormatter.string(from: today)
                 }
             
-                _ = serviceInstance.testAddSheetBox(fp: appd.imported_xlsx_file_path.isEmpty ? "" : appd.imported_xlsx_file_path,filename: name!,copySheetData: copySheetData)
+                _ = serviceInstance.testAddSheetBox(fp: appd.imported_xlsx_file_path.isEmpty ? "" : appd.imported_xlsx_file_path,filename: name!, duplicateSourcePath: duplicateSourcePath)
                 
                 //Not got a new sheet in appd .. seems working
                 let ic = iCloudViewController()
                 ic.getExcelSheetNamesAndIds(path: appd.imported_xlsx_file_path)
                 
-                let nameId = appd.sheetNames.firstIndex(of: name!)
-                //TODO Fetch New One's sheetIndex from xml
-                let sheetId = appd.sheetNameIds[nameId!]
-                appd.wsSheetIndex = Int(sheetId)!
+                // The add can fail on a workbook it can't handle (the file is
+                // then left unchanged) -- say so instead of crashing here.
+                guard let nameId = appd.sheetNames.firstIndex(of: name!),
+                      nameId < appd.sheetNameIds.count,
+                      let newSheetIndex = Int(appd.sheetNameIds[nameId]) else {
+                    let failed = UIAlertController(title: PanelStrings.error, message: PanelStrings.sheetAddFailed, preferredStyle: .alert)
+                    failed.addAction(UIAlertAction(title: "OK", style: .default))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        self.present(failed, animated: true)
+                    }
+                    return
+                }
+                appd.wsSheetIndex = newSheetIndex
                 
                 
                 //sheet cell get touched

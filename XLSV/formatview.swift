@@ -327,6 +327,20 @@ enum PanelStrings {
               "da": "Kopieret (\(count))", "ar": "تم النسخ (\(count))"], en: "Copied (\(count))")
     }
 
+    static var sheetAddFailed: String {
+        pick(["ja": "シートを追加できませんでした。ファイルは変更されていません。",
+              "zh": "无法添加工作表。文件未更改。", "zh-Hant": "無法新增工作表。檔案未變更。",
+              "fr": "Impossible d'ajouter la feuille. Le fichier n'a pas été modifié.",
+              "de": "Blatt konnte nicht hinzugefügt werden. Die Datei wurde nicht geändert.",
+              "es": "No se pudo añadir la hoja. El archivo no se modificó.",
+              "it": "Impossibile aggiungere il foglio. Il file non è stato modificato.",
+              "ru": "Не удалось добавить лист. Файл не изменён.",
+              "sv": "Det gick inte att lägga till bladet. Filen har inte ändrats.",
+              "da": "Arket kunne ikke tilføjes. Filen er ikke ændret.",
+              "ar": "تعذّرت إضافة الورقة. لم يتم تغيير الملف."],
+             en: "Couldn't add the sheet. The file was not changed.")
+    }
+
     static var pasteFailed: String {
         pick(["ja": "貼り付けできませんでした。シートは変更されていません。",
               "zh": "无法粘贴。工作表未更改。", "zh-Hant": "無法貼上。工作表未變更。",

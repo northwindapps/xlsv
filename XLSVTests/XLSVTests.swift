@@ -1253,3 +1253,209 @@ final class SheetDataRangeTests: XCTestCase {
         XCTAssertNil(slice("<worksheet><sheetData>unterminated"))
     }
 }
+
+// MARK: - Add / duplicate sheet on non-Excel workbooks
+
+final class AddSheetTests: XCTestCase {
+    private let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    private let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    func testNextRelationshipId() {
+        // .NET Open XML SDK style ids: the old max(rIdN)! crashed here.
+        XCTAssertEqual(Service.nextRelationshipId(relsXML: #"<Relationships><Relationship Id="R30efda98d0b449c4"/></Relationships>"#), "rId1")
+        XCTAssertEqual(Service.nextRelationshipId(relsXML: #"<Relationships><Relationship Id="rId1"/><Relationship Id="rId3"/></Relationships>"#), "rId4")
+    }
+
+    func testWorkbookAddingSheetKeepsPrefixAndEscapes() throws {
+        let prefixed = #"<x:workbook xmlns:x="\#(main)"><x:sheets><x:sheet name="Sheet 1" sheetId="1" r:id="R1" xmlns:r="\#(rel)" /></x:sheets></x:workbook>"#
+        let out = try XCTUnwrap(Service.workbookAddingSheet(prefixed, name: "A&B \"c\"", sheetId: 2, relId: "rId1"))
+        XCTAssertTrue(out.contains(#"<x:sheet name="A&amp;B &quot;c&quot;" sheetId="2" r:id="rId1" xmlns:r="\#(rel)"/></x:sheets>"#))
+        let plain = #"<workbook xmlns="\#(main)" xmlns:r="\#(rel)"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+        XCTAssertTrue(try XCTUnwrap(Service.workbookAddingSheet(plain, name: "T", sheetId: 2, relId: "rId2")).contains(#"<sheet name="T" sheetId="2" r:id="rId2""#))
+        XCTAssertNil(Service.workbookAddingSheet("<workbook/>", name: "T", sheetId: 2, relId: "rId2"))
+    }
+
+    func testContentTypesOverrideAddedOnce() {
+        let ct = #"<Types><Default Extension="xml" ContentType="x"/></Types>"#
+        let once = Service.contentTypesAddingWorksheet(ct, partName: "/xl/worksheets/sheet2.xml")
+        XCTAssertTrue(once.contains(#"<Override PartName="/xl/worksheets/sheet2.xml""#))
+        XCTAssertEqual(Service.contentTypesAddingWorksheet(once, partName: "/xl/worksheets/sheet2.xml"), once)
+    }
+
+    func testPrefixedSheetData() {
+        let xml = #"<x:worksheet xmlns:x="\#(main)"><x:cols/><x:sheetData><x:row r="1"/></x:sheetData></x:worksheet>"#
+        let found = Service.sheetDataElement(in: xml)
+        XCTAssertEqual(found?.prefix, "x:")
+        XCTAssertEqual(found.map { String(xml[$0.range]) }, #"<x:sheetData><x:row r="1"/></x:sheetData>"#)
+        // Rewriters emit unprefixed tags, so they must not take a prefixed sheet.
+        XCTAssertNil(Service.sheetDataRange(in: xml))
+    }
+
+    func testNewWorksheetDeclaresCopiedPrefix() throws {
+        let doc = Service.newWorksheetXML(copySheetData: #"<x:sheetData><x:row r="1"><x:c r="A1"><x:v>1</x:v></x:c></x:row></x:sheetData>"#)
+        try assertWellFormedWithNamespaces(doc)
+        try assertWellFormedWithNamespaces(Service.newWorksheetXML(copySheetData: ""))
+    }
+
+    // Same shape as an Open XML SDK file: random relationship ids, "x:" prefix,
+    // absolute targets, workbook-typed "xml" Default. Adding a sheet crashed.
+    func testAddSheetToOpenXmlSdkStyleWorkbook() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("book.xlsx")
+        let parts: [String: String] = [
+            "[Content_Types].xml": #"<?xml version="1.0" encoding="utf-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml" /><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml" /><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml" /></Types>"#,
+            "_rels/.rels": #"<?xml version="1.0" encoding="utf-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Type="\#(rel)/officeDocument" Target="/xl/workbook.xml" Id="R980a82ed70114612" /></Relationships>"#,
+            "xl/_rels/workbook.xml.rels": #"<?xml version="1.0" encoding="utf-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Type="\#(rel)/worksheet" Target="/xl/worksheets/sheet1.xml" Id="R30efda98d0b449c4" /></Relationships>"#,
+            "xl/workbook.xml": #"<?xml version="1.0" encoding="utf-8"?><x:workbook xmlns:x="\#(main)"><x:sheets><x:sheet name="Sheet 1" sheetId="1" r:id="R30efda98d0b449c4" xmlns:r="\#(rel)" /></x:sheets></x:workbook>"#,
+            "xl/worksheets/sheet1.xml": #"<?xml version="1.0" encoding="utf-8"?><x:worksheet xmlns:x="\#(main)"><x:sheetData><x:row r="1"><x:c r="A1" t="inlineStr"><x:is><x:t>hi</x:t></x:is></x:c></x:row></x:sheetData></x:worksheet>"#,
+        ]
+        let archive = try XCTUnwrap(Archive(url: url, accessMode: .create))
+        for (path, text) in parts {
+            let data = Data(text.utf8)
+            try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(data.count)) { pos, size in
+                data.subdata(in: Int(pos)..<Int(pos) + size)
+            }
+        }
+
+        let appd = UIApplication.shared.delegate as! AppDelegate
+        let savedIndex = appd.wsSheetIndex
+        defer { appd.wsSheetIndex = savedIndex }
+        appd.wsSheetIndex = 1
+        let service = Service(imp_sheetNumber: 0, imp_stringContents: [], imp_locations: [], imp_idx: [], imp_fileName: "", imp_formula: [])
+        let copied = try XCTUnwrap(service.testGetSheetDataBox(fp: url.path))
+        XCTAssertTrue(copied.hasPrefix("<x:sheetData>"))
+        _ = service.testAddSheetBox(fp: url.path, filename: "Copy", copySheetData: copied)
+
+        let out = try XCTUnwrap(Archive(url: url, accessMode: .read))
+        func read(_ path: String) throws -> String {
+            let entry = try XCTUnwrap(out[path], "missing \(path)")
+            var data = Data()
+            _ = try out.extract(entry) { data.append($0) }
+            return String(decoding: data, as: UTF8.self)
+        }
+        let workbook = try read("xl/workbook.xml")
+        let rels = try read("xl/_rels/workbook.xml.rels")
+        let types = try read("[Content_Types].xml")
+        let sheet2 = try read("xl/worksheets/sheet2.xml")
+        XCTAssertTrue(workbook.contains(#"<x:sheet name="Copy" sheetId="2" r:id="rId1""#))
+        XCTAssertTrue(rels.contains(#"Id="rId1""#) && rels.contains("worksheets/sheet2.xml"))
+        XCTAssertTrue(types.contains(#"PartName="/xl/worksheets/sheet2.xml""#))
+        XCTAssertTrue(sheet2.contains("<x:t>hi</x:t>"))
+        for doc in [workbook, rels, types, sheet2] { try assertWellFormedWithNamespaces(doc) }
+    }
+
+    private func assertWellFormedWithNamespaces(_ xml: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        let parser = XMLParser(data: Data(xml.utf8))
+        parser.shouldProcessNamespaces = true
+        XCTAssertTrue(parser.parse(), "not well-formed: \(parser.parserError.map { "\($0)" } ?? "")\n\(xml.prefix(300))", file: file, line: line)
+    }
+}
+
+// MARK: - Whole-sheet duplication (SheetDuplicator)
+
+final class SheetDuplicatorTests: XCTestCase {
+    private let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    private let relNS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    private func sheetWithParts(extraRels: String = "", extraSheetXML: String = "") -> [String: String] {
+        [
+            "xl/worksheets/sheet1.xml": #"<worksheet xmlns="\#(main)" xmlns:r="\#(relNS)"><sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews><cols><col min="1" max="1" width="30" customWidth="1"/></cols><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c></row></sheetData><pageSetup orientation="portrait" r:id="rId2"/>\#(extraSheetXML)<tableParts count="1"><tablePart r:id="rId1"/></tableParts></worksheet>"#,
+            "xl/worksheets/_rels/sheet1.xml.rels": #"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="\#(relNS)/table" Target="../tables/table1.xml"/><Relationship Id="rId2" Type="\#(relNS)/printerSettings" Target="../printerSettings/printerSettings1.bin"/>\#(extraRels)</Relationships>"#,
+            "xl/tables/table1.xml": #"<table xmlns="\#(main)" id="1" name="Table1" displayName="Table1" ref="A1:A2" totalsRowShown="0"><autoFilter ref="A1:A2"/><tableColumns count="1"><tableColumn id="1" name="Name"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#,
+            "xl/printerSettings/printerSettings1.bin": "BIN",
+        ]
+    }
+
+    private func plan(_ parts: [String: String]) -> SheetDuplicator.Plan? {
+        SheetDuplicator.plan(sourceSheetPath: "xl/worksheets/sheet1.xml", existingPaths: Array(parts.keys)) { parts[$0].map { Data($0.utf8) } }
+    }
+
+    func testCopiesWholeSheetTableAndPrinterSettings() throws {
+        let p = try XCTUnwrap(plan(sheetWithParts()))
+        XCTAssertTrue(p.sheetXML.contains(#"<col min="1" max="1" width="30""#), "column widths copied")
+        XCTAssertFalse(p.sheetXML.contains("tabSelected"), "only the original tab stays selected")
+        XCTAssertTrue(p.sheetXML.contains(#"<tablePart r:id="rId1"/>"#))
+        let table = try XCTUnwrap(p.newParts["xl/tables/table2.xml"].map { String(decoding: $0, as: UTF8.self) })
+        XCTAssertTrue(table.contains(#"id="2""#) && table.contains(#"name="Table1_2""#) && table.contains(#"displayName="Table1_2""#))
+        XCTAssertTrue(table.contains(#"<tableStyleInfo name="TableStyleMedium2""#), "table style kept")
+        XCTAssertEqual(p.newParts["xl/printerSettings/printerSettings2.bin"], Data("BIN".utf8))
+        let rels = try XCTUnwrap(p.relsXML)
+        XCTAssertTrue(rels.contains(#"Target="../tables/table2.xml""#) && rels.contains(#"Target="../printerSettings/printerSettings2.bin""#))
+        XCTAssertEqual(Set(p.overrides.map(\.partName)), ["/xl/tables/table2.xml", "/xl/printerSettings/printerSettings2.bin"])
+    }
+
+    func testDropsDrawingKeepsExternalHyperlink() throws {
+        let parts = sheetWithParts(
+            extraRels: #"<Relationship Id="rId3" Type="\#(relNS)/drawing" Target="../drawings/drawing1.xml"/><Relationship Id="rId4" Type="\#(relNS)/hyperlink" Target="https://example.com" TargetMode="External"/>"#,
+            extraSheetXML: #"<drawing r:id="rId3"/>"#)
+        let p = try XCTUnwrap(plan(parts))
+        XCTAssertFalse(p.sheetXML.contains("rId3"))
+        XCTAssertFalse(p.relsXML?.contains("drawing") ?? true)
+        XCTAssertTrue(p.relsXML?.contains("https://example.com") ?? false)
+    }
+
+    func testNestedDroppedReferenceFallsBack() {
+        let parts = sheetWithParts(
+            extraRels: #"<Relationship Id="rId5" Type="\#(relNS)/control" Target="../activeX/activeX1.xml"/>"#,
+            extraSheetXML: #"<controls><control shapeId="1" r:id="rId5" name="C"><controlPr/></control></controls>"#)
+        XCTAssertNil(plan(parts), "a reference that can't be cleanly removed means data-only copy")
+    }
+
+    func testSecondCopyGetsNextNames() throws {
+        var parts = sheetWithParts()
+        parts["xl/tables/table2.xml"] = #"<table xmlns="\#(main)" id="2" name="Table1_2" displayName="Table1_2" ref="A1:A2"/>"#
+        let p = try XCTUnwrap(plan(parts))
+        let table = try XCTUnwrap(p.newParts["xl/tables/table3.xml"].map { String(decoding: $0, as: UTF8.self) })
+        XCTAssertTrue(table.contains(#"id="3""#) && table.contains(#"name="Table1_3""#))
+    }
+
+    // tdf162093-shaped workbook: duplicate through Service.testAddSheetBox and
+    // check every part is in place and well-formed.
+    func testDuplicateWorkbookWithTable() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("book.xlsx")
+        var parts = sheetWithParts()
+        parts["[Content_Types].xml"] = #"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>"#
+        parts["_rels/.rels"] = #"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="\#(relNS)/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+        parts["xl/_rels/workbook.xml.rels"] = #"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="\#(relNS)/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
+        parts["xl/workbook.xml"] = #"<workbook xmlns="\#(main)" xmlns:r="\#(relNS)"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+        let archive = try XCTUnwrap(Archive(url: url, accessMode: .create))
+        for (path, text) in parts {
+            let data = Data(text.utf8)
+            try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(data.count)) { pos, size in
+                data.subdata(in: Int(pos)..<Int(pos) + size)
+            }
+        }
+
+        let service = Service(imp_sheetNumber: 0, imp_stringContents: [], imp_locations: [], imp_idx: [], imp_fileName: "", imp_formula: [])
+        _ = service.testAddSheetBox(fp: url.path, filename: "Sheet2", duplicateSourcePath: "xl/worksheets/sheet1.xml")
+
+        let out = try XCTUnwrap(Archive(url: url, accessMode: .read))
+        func read(_ path: String) throws -> String {
+            let entry = try XCTUnwrap(out[path], "missing \(path)")
+            var data = Data()
+            _ = try out.extract(entry) { data.append($0) }
+            return String(decoding: data, as: UTF8.self)
+        }
+        let sheet2 = try read("xl/worksheets/sheet2.xml")
+        let sheet2Rels = try read("xl/worksheets/_rels/sheet2.xml.rels")
+        let table2 = try read("xl/tables/table2.xml")
+        let types = try read("[Content_Types].xml")
+        let workbook = try read("xl/workbook.xml")
+        XCTAssertTrue(sheet2.contains("<cols>") && sheet2.contains("<tablePart"))
+        XCTAssertTrue(sheet2Rels.contains("../tables/table2.xml"))
+        XCTAssertTrue(table2.contains(#"name="Table1_2""#))
+        XCTAssertTrue(types.contains(#"PartName="/xl/tables/table2.xml""#) && types.contains(#"PartName="/xl/worksheets/sheet2.xml""#))
+        XCTAssertTrue(workbook.contains(#"name="Sheet2""#))
+        XCTAssertEqual(try read("xl/tables/table1.xml"), parts["xl/tables/table1.xml"], "original table untouched")
+        for doc in [sheet2, sheet2Rels, table2, types, workbook] {
+            let parser = XMLParser(data: Data(doc.utf8))
+            parser.shouldProcessNamespaces = true
+            XCTAssertTrue(parser.parse(), "not well-formed: \(doc.prefix(200))")
+        }
+    }
+}

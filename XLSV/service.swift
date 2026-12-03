@@ -2026,12 +2026,13 @@ class Service {
                 }
                 
                 let xmlString = String(data: sheetData!, encoding: .utf8) ?? ""
-                let pattern = "<sheetData.*?>.*?</sheetData>|<sheetData ?/>"
-                if let range = xmlString.range(of: pattern, options: .regularExpression) {
-                    oldSheetDataPart = String(xmlString[range])
-                } else {
+                // Literal slice (the old regex failed across line breaks) that
+                // also takes a prefixed <x:sheetData>; newWorksheetXML
+                // declares the prefix in the copy.
+                guard let found = Service.sheetDataElement(in: xmlString) else {
                     return nil
                 }
+                oldSheetDataPart = String(xmlString[found.range])
              
                     
                 let newAry = testStringUniqueAry(url: shardStringXMLURL)
@@ -3715,7 +3716,11 @@ class Service {
         return nil
     }
     
-    func testAddSheetBox(fp: String = "", url: URL? = nil, input:String = "", cellIdxString:String = "", numFmt:Int? = 0, fString:String? = nil, filename: String = "",copySheetData :String = "") -> URL? {
+    /// duplicateSourcePath: archive path of a worksheet to copy whole
+    /// (SheetDuplicator); falls back to copying only its cell data when it
+    /// can't be copied whole. copySheetData: an explicit <sheetData> to put
+    /// in the new sheet (Playground's older duplicate path).
+    func testAddSheetBox(fp: String = "", url: URL? = nil, input:String = "", cellIdxString:String = "", numFmt:Int? = 0, fString:String? = nil, filename: String = "",copySheetData :String = "", duplicateSourcePath: String? = nil) -> URL? {
         do {
             let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
             // Get the sandbox directory for documents
@@ -3785,13 +3790,7 @@ class Service {
                 }
                 
                 //create new sheet
-                var sheetContent = """
-                <?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData/></worksheet>
-                """
-                
-                if copySheetData != ""{
-                    sheetContent = sheetContent.replacingOccurrences(of: "<sheetData/>", with: copySheetData)
-                }
+                var sheetContent = Service.newWorksheetXML(copySheetData: copySheetData)
                 let sheetDirectoryURL = subdirectoryURL.appendingPathComponent("xl").appendingPathComponent("worksheets")
                 var sheetFiles = try FileManager.default.contentsOfDirectory(at: sheetDirectoryURL, includingPropertiesForKeys: nil)
                 let sheetXMLFiles = sheetFiles.filter { $0.pathExtension == "xml" }
@@ -3804,52 +3803,73 @@ class Service {
                     return num1 < num2
                 }
                 
-                let lastNum = Int(numberOnlyString(text: sortedFiles.last!.lastPathComponent))!
-                
-                let worksheetXMLURL = subdirectoryURL.appendingPathComponent("xl").appendingPathComponent("worksheets").appendingPathComponent("sheet" + String(lastNum+1) + ".xml")
-                
-                try? sheetContent.write(to: worksheetXMLURL, atomically: true, encoding: .utf8)
-                
-                //xl/_res/workbook
+                guard let lastFile = sortedFiles.last,
+                      let lastNum = Int(numberOnlyString(text: lastFile.lastPathComponent)) else {
+                    return nil
+                }
+
+                // Every edit is computed before anything is written, so a
+                // file this can't handle is left exactly as it was.
                 let _relsDirectoryURL = subdirectoryURL.appendingPathComponent("xl").appendingPathComponent("_rels").appendingPathComponent("workbook.xml.rels")
-                
-                var xmlString = try? String(contentsOf: _relsDirectoryURL)
-                var rIdNums = [Int]()
-                let lines = xmlString?.components(separatedBy: "rId")
-                for (i,line) in lines!.enumerated(){
-                    if i > 0{
-                        let numberOrNot = line.components(separatedBy: " ").first!
-                        let tryFilter = numberOnlyString(text: numberOrNot)
-                        if Int(tryFilter) != nil{
-                            rIdNums.append(Int(tryFilter)!)
-                        }
+                let wkbookDirectoryURL = subdirectoryURL.appendingPathComponent("xl").appendingPathComponent("workbook.xml")
+                let contentTypesURL = subdirectoryURL.appendingPathComponent("[Content_Types].xml")
+                guard let relsXML = try? String(contentsOf: _relsDirectoryURL),
+                      let workbookXML = try? String(contentsOf: wkbookDirectoryURL),
+                      let contentTypesXML = try? String(contentsOf: contentTypesURL),
+                      relsXML.contains("</Relationships>") else {
+                    print("testAddSheetBox: missing workbook parts")
+                    return nil
+                }
+                let newSheetFile = "sheet" + String(lastNum+1) + ".xml"
+                var duplication: SheetDuplicator.Plan?
+                if let source = duplicateSourcePath {
+                    let root = subdirectoryURL
+                    let existing = (FileManager.default.enumerator(atPath: root.path)?.allObjects as? [String]) ?? []
+                    let read: (String) -> Data? = { try? Data(contentsOf: root.appendingPathComponent($0)) }
+                    if let plan = SheetDuplicator.plan(sourceSheetPath: source, existingPaths: existing, readPart: read) {
+                        duplication = plan
+                        sheetContent = plan.sheetXML
+                    } else if let xml = read(source).flatMap({ String(data: $0, encoding: .utf8) }),
+                              let found = Service.sheetDataElement(in: xml) {
+                        print("testAddSheetBox: whole-sheet copy not possible, copying cell data only")
+                        sheetContent = Service.newWorksheetXML(copySheetData: String(xml[found.range]))
+                    } else {
+                        print("testAddSheetBox: duplicate source \(source) unreadable")
+                        return nil
                     }
                 }
-                
-                let max = rIdNums.max()//(xmlString?.components(separatedBy: "rId").count ?? 0) - 1//lines - 1 this returns count
-  
-                let relContent = "<Relationship Id=\"rId" + String(max!+1) + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet" + String(lastNum+1) + ".xml\"/></Relationships>"
-                xmlString = xmlString?.replacingOccurrences(of: "</Relationships>", with: relContent)
-                try? xmlString?.write(to: _relsDirectoryURL, atomically: true, encoding: .utf8)
-                
-                
-                //xl/book
-                let wkbookDirectoryURL = subdirectoryURL.appendingPathComponent("xl").appendingPathComponent("workbook.xml")
-                
-                var xmlString3 = try? String(contentsOf: wkbookDirectoryURL)
-                //let count3 = (xmlString3?.components(separatedBy: "rId").count ?? 0) - 1
-                let newBook = "<sheet name=\"" + filename + "\" sheetId=\"" + String(lastNum+1) + "\" r:id=\"rId" + String(max!+1) + "\"/></sheets>"
-                xmlString3 = xmlString3?.replacingOccurrences(of: "</sheets>", with: newBook)
-                
-                //sort
-                let sortedXML = helperReorderSheetsByName(xmlString: xmlString3!)
-                print(sortedXML)
-                do{
-                    try sortedXML.write(to: wkbookDirectoryURL, atomically: true, encoding: .utf8)
-                }catch{
-                    print("Error occured in process xmlString3?.write")
+                let relId = Service.nextRelationshipId(relsXML: relsXML)
+                guard let newWorkbookXML = Service.workbookAddingSheet(workbookXML, name: filename, sheetId: lastNum+1, relId: relId) else {
+                    print("testAddSheetBox: no <sheets> in workbook.xml")
+                    return nil
                 }
-                
+                let relContent = "<Relationship Id=\"" + relId + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/" + newSheetFile + "\"/></Relationships>"
+                let newRelsXML = relsXML.replacingOccurrences(of: "</Relationships>", with: relContent)
+                var newContentTypesXML = Service.contentTypesAddingWorksheet(contentTypesXML, partName: "/xl/worksheets/" + newSheetFile)
+                for o in duplication?.overrides ?? [] {
+                    newContentTypesXML = Service.contentTypesAdding(newContentTypesXML, partName: o.partName, contentType: o.contentType)
+                }
+
+                let worksheetXMLURL = subdirectoryURL.appendingPathComponent("xl").appendingPathComponent("worksheets").appendingPathComponent(newSheetFile)
+                try sheetContent.write(to: worksheetXMLURL, atomically: true, encoding: .utf8)
+                if let plan = duplication {
+                    for (path, data) in plan.newParts {
+                        let url = subdirectoryURL.appendingPathComponent(path)
+                        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try data.write(to: url, options: .atomic)
+                    }
+                    if let rels = plan.relsXML {
+                        let relsURL = subdirectoryURL.appendingPathComponent(SheetDuplicator.relsPath(for: "xl/worksheets/" + newSheetFile))
+                        try FileManager.default.createDirectory(at: relsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try rels.write(to: relsURL, atomically: true, encoding: .utf8)
+                    }
+                }
+                try newRelsXML.write(to: _relsDirectoryURL, atomically: true, encoding: .utf8)
+                try newContentTypesXML.write(to: contentTypesURL, atomically: true, encoding: .utf8)
+                // Sorted by name (unprefixed workbooks only -- a no-op otherwise).
+                let sortedXML = helperReorderSheetsByName(xmlString: newWorkbookXML)
+                try sortedXML.write(to: wkbookDirectoryURL, atomically: true, encoding: .utf8)
+
                 //ready to zip
                 var files = try FileManager.default.contentsOfDirectory(at:subdirectoryURL, includingPropertiesForKeys: nil)
                 let fpURL = URL(fileURLWithPath: fp)
@@ -4673,24 +4693,122 @@ class Service {
     /// Range of the worksheet's whole <sheetData ...>...</sheetData> (or
     /// self-closing <sheetData/>) element, found by literal anchors so it
     /// works across line breaks and stays linear on multi-MB sheets.
+    /// Only unprefixed -- callers that rebuild <sheetData> write unprefixed
+    /// <row>/<c> tags, which would be invalid inside an "x:"-prefixed sheet.
     static func sheetDataRange(in xml: String) -> Range<String.Index>? {
+        guard let found = sheetDataElement(in: xml), found.prefix.isEmpty else { return nil }
+        return found.range
+    }
+
+    /// Like sheetDataRange, but also accepts a namespace-prefixed element
+    /// (<x:sheetData>, as written by the .NET Open XML SDK) and reports the
+    /// prefix ("x:" or "").
+    static func sheetDataElement(in xml: String) -> (range: Range<String.Index>, prefix: String)? {
         var searchFrom = xml.startIndex
-        while let open = xml.range(of: "<sheetData", range: searchFrom..<xml.endIndex) {
+        while let hit = xml.range(of: "sheetData", range: searchFrom..<xml.endIndex) {
+            searchFrom = hit.upperBound
+            // Walk back over an optional "prefix:" to the "<".
+            var p = hit.lowerBound
+            var prefix = ""
+            if p > xml.startIndex, xml[xml.index(before: p)] == ":" {
+                let colon = xml.index(before: p)
+                var q = colon
+                while q > xml.startIndex {
+                    let c = xml[xml.index(before: q)]
+                    guard c.isLetter || c.isNumber || c == "_" || c == "-" || c == "." else { break }
+                    q = xml.index(before: q)
+                }
+                guard q < colon else { continue }
+                prefix = String(xml[q...colon])
+                p = q
+            }
+            guard p > xml.startIndex, xml[xml.index(before: p)] == "<" else { continue }
+            let open = xml.index(before: p)
             // Skip a longer tag name that merely starts with "sheetData".
-            guard open.upperBound < xml.endIndex else { return nil }
-            let next = xml[open.upperBound]
-            guard next == ">" || next == "/" || next == " " || next == "\t" || next == "\n" || next == "\r" else {
-                searchFrom = open.upperBound
-                continue
-            }
-            guard let tagEnd = xml.range(of: ">", range: open.upperBound..<xml.endIndex) else { return nil }
+            guard hit.upperBound < xml.endIndex else { return nil }
+            let next = xml[hit.upperBound]
+            guard next == ">" || next == "/" || next == " " || next == "\t" || next == "\n" || next == "\r" else { continue }
+            guard let tagEnd = xml.range(of: ">", range: hit.upperBound..<xml.endIndex) else { return nil }
             if xml[xml.index(before: tagEnd.lowerBound)] == "/" {
-                return open.lowerBound..<tagEnd.upperBound
+                return (open..<tagEnd.upperBound, prefix)
             }
-            guard let close = xml.range(of: "</sheetData>", range: tagEnd.upperBound..<xml.endIndex) else { return nil }
-            return open.lowerBound..<close.upperBound
+            guard let close = xml.range(of: "</" + prefix + "sheetData>", range: tagEnd.upperBound..<xml.endIndex) else { return nil }
+            return (open..<close.upperBound, prefix)
         }
         return nil
+    }
+
+    // MARK: - Add / duplicate sheet helpers (pure, unit-tested)
+
+    static let spreadsheetMainNS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    static let officeRelNS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    static func xmlAttributeEscape(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    /// A relationship Id not yet used in workbook.xml.rels. Excel numbers
+    /// them rId1, rId2...; other writers (e.g. the .NET Open XML SDK) use
+    /// random ids like "R30efda98d0b449c4", which the old max(rIdN)+1 code
+    /// force-unwrapped into a crash.
+    static func nextRelationshipId(relsXML: String) -> String {
+        var maxNum = 0
+        var searchFrom = relsXML.startIndex
+        while let r = relsXML.range(of: "Id=\"rId", range: searchFrom..<relsXML.endIndex) {
+            let digits = relsXML[r.upperBound...].prefix(while: { $0.isNumber })
+            if let n = Int(digits) { maxNum = max(maxNum, n) }
+            searchFrom = r.upperBound
+        }
+        var n = maxNum + 1
+        while relsXML.contains("Id=\"rId\(n)\"") { n += 1 }
+        return "rId\(n)"
+    }
+
+    /// workbook.xml with a <sheet> entry appended to <sheets>, using the
+    /// document's own prefix for the spreadsheetml namespace ("x:" or none).
+    /// nil if there is no <sheets> element.
+    static func workbookAddingSheet(_ xml: String, name: String, sheetId: Int, relId: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: "</([A-Za-z_][A-Za-z0-9_.-]*:)?sheets>"),
+              let m = regex.firstMatch(in: xml, range: NSRange(xml.startIndex..., in: xml)),
+              let closeRange = Range(m.range, in: xml) else { return nil }
+        let prefix = Range(m.range(at: 1), in: xml).map { String(xml[$0]) } ?? ""
+        let entry = "<\(prefix)sheet name=\"\(xmlAttributeEscape(name))\" sheetId=\"\(sheetId)\" r:id=\"\(relId)\" xmlns:r=\"\(officeRelNS)\"/>"
+        var out = xml
+        out.replaceSubrange(closeRange.lowerBound..<closeRange.lowerBound, with: entry)
+        return out
+    }
+
+    /// [Content_Types].xml with an Override for a new worksheet part. Without
+    /// it the part falls back to the "xml" Default -- application/xml in
+    /// Excel's own files, the *workbook* type in Open XML SDK ones.
+    static func contentTypesAddingWorksheet(_ xml: String, partName: String) -> String {
+        contentTypesAdding(xml, partName: partName,
+                           contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
+    }
+
+    static func contentTypesAdding(_ xml: String, partName: String, contentType: String) -> String {
+        guard !xml.contains("PartName=\"\(partName)\""), let close = xml.range(of: "</Types>") else { return xml }
+        var out = xml
+        out.replaceSubrange(close.lowerBound..<close.lowerBound,
+                            with: "<Override PartName=\"\(partName)\" ContentType=\"\(contentType)\"/>")
+        return out
+    }
+
+    /// A new worksheet document, optionally holding a copied <sheetData>.
+    /// A prefixed copy (<x:sheetData>) gets its prefix declared on the root.
+    static func newWorksheetXML(copySheetData: String) -> String {
+        var prefixDecl = ""
+        var body = "<sheetData/>"
+        if !copySheetData.isEmpty {
+            body = copySheetData
+            if let found = sheetDataElement(in: copySheetData), !found.prefix.isEmpty {
+                prefixDecl = " xmlns:\(found.prefix.dropLast())=\"\(spreadsheetMainNS)\""
+            }
+        }
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"\(spreadsheetMainNS)\" xmlns:r=\"\(officeRelNS)\"\(prefixDecl)>\(body)</worksheet>"
     }
 
     func testStringUniqueAry(url:URL? = nil)->[String]?{
