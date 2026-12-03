@@ -1186,3 +1186,40 @@ final class ConditionalFormatScanTests: XCTestCase {
         }
     }
 }
+
+// MARK: - Find (SheetFind)
+
+final class SheetFindTests: XCTestCase {
+    func testMatchesDisplayedTextRowMajorAndSkipsHeaders() {
+        let location = ["2,3", "1,1", "0,5", "3,0", "1,3", "2,1"]
+        let content  = ["Tanaka", "tanaka-san", "Tanaka", "Tanaka", "=A1", "x"]
+        let found = SheetFind.matches(query: "TANAKA", content: content, location: location,
+                                      fLocation: ["1,3"], fCalculated: ["Mr Tanaka"], visibleRows: nil)
+        // header row/col skipped; formula matched by its calculated value; row-major order
+        XCTAssertEqual(found, [.init(col: 1, row: 1), .init(col: 1, row: 3), .init(col: 2, row: 3)])
+    }
+
+    func testFormulaTextItselfIsNotMatched() {
+        let found = SheetFind.matches(query: "A1", content: ["=A1+1"], location: ["1,1"],
+                                      fLocation: ["1,1"], fCalculated: ["5"], visibleRows: nil)
+        XCTAssertTrue(found.isEmpty)
+    }
+
+    func testWidthInsensitiveAndHiddenRowsAndEmptyQuery() {
+        let location = ["1,1", "1,2"]
+        let content = ["ＡＢＣ１２３", "abc123"]
+        XCTAssertEqual(SheetFind.matches(query: "abc1", content: content, location: location,
+                                         fLocation: [], fCalculated: [], visibleRows: nil).count, 2)
+        XCTAssertEqual(SheetFind.matches(query: "abc1", content: content, location: location,
+                                         fLocation: [], fCalculated: [], visibleRows: [2]),
+                       [.init(col: 1, row: 2)])
+        XCTAssertTrue(SheetFind.matches(query: "", content: content, location: location,
+                                        fLocation: [], fCalculated: [], visibleRows: nil).isEmpty)
+    }
+
+    func testDuplicateLocationUsesFirstEntry() {
+        let found = SheetFind.matches(query: "new", content: ["old", "new"], location: ["1,1", "1,1"],
+                                      fLocation: [], fCalculated: [], visibleRows: nil)
+        XCTAssertTrue(found.isEmpty)
+    }
+}

@@ -219,6 +219,34 @@ enum PanelStrings {
               "da": "Celleformat", "ar": "تنسيق الخلية"], en: "Cell format")
     }
 
+    static var find: String {
+        pick(["ja": "検索", "zh": "查找", "zh-Hant": "尋找",
+              "fr": "Rechercher", "de": "Suchen", "es": "Buscar",
+              "it": "Trova", "ru": "Найти", "sv": "Sök",
+              "da": "Søg", "ar": "بحث"], en: "Find")
+    }
+
+    static var findNext: String {
+        pick(["ja": "次を検索", "zh": "查找下一个", "zh-Hant": "找下一個",
+              "fr": "Suivant", "de": "Weitersuchen", "es": "Buscar siguiente",
+              "it": "Trova successivo", "ru": "Найти далее", "sv": "Sök nästa",
+              "da": "Søg næste", "ar": "البحث عن التالي"], en: "Find next")
+    }
+
+    static var findPrevious: String {
+        pick(["ja": "前を検索", "zh": "查找上一个", "zh-Hant": "找上一個",
+              "fr": "Précédent", "de": "Rückwärts suchen", "es": "Buscar anterior",
+              "it": "Trova precedente", "ru": "Найти назад", "sv": "Sök föregående",
+              "da": "Søg forrige", "ar": "البحث عن السابق"], en: "Find previous")
+    }
+
+    static var close: String {
+        pick(["ja": "閉じる", "zh": "关闭", "zh-Hant": "關閉",
+              "fr": "Fermer", "de": "Schließen", "es": "Cerrar",
+              "it": "Chiudi", "ru": "Закрыть", "sv": "Stäng",
+              "da": "Luk", "ar": "إغلاق"], en: "Close")
+    }
+
     static var undo: String {
         pick(["ja": "取り消す", "zh": "撤销", "zh-Hant": "還原",
               "fr": "Annuler", "de": "Widerrufen", "es": "Deshacer",

@@ -200,6 +200,9 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     // mirror of ViewController's installCellSizePopupButton/toggleCellSizePopup.
     var cellSizePopupButton: UIButton?
     var cellSizePopup: UIView?
+    // Find panel (FindPanel.swift) and its toolbar button -- see installFindButton().
+    var findButton: UIButton?
+    var findPanel: FindPanel?
     var datainputview :Datainputview!
     let speechInputHelper = SpeechInputHelper()
     var Hintview:Hint!
@@ -1765,6 +1768,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         }else{
             //FileNameCollectionview Change Page
             //sheet cell get touched
+            // Matches are addresses in the current sheet only.
+            closeFindPanel()
             let locationstr = NSLocale.preferredLanguages.first ?? "en"
             var msgChoose = "Choose an action"
             var msgAdd = "Add Sheet"
@@ -3270,6 +3275,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         configureCellSizeSlider()
         installCellSizePopupButton()
         installFormatPanelButton()
+        installFindButton()
 
         let isJapanese = (NSLocale.preferredLanguages.first ?? "en").hasPrefix("ja")
         unsavedDataReiminderBUtton.setTitle(isJapanese ? "未保存" : "Unsaved", for: .normal)
@@ -5539,6 +5545,111 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
 
     // Adds the format-panel entry-point button next to the cell-size slider --
     // the storyboard never had one, so Fview (formatview) was unreachable.
+    // MARK: - Find (read-only; see FindPanel.swift)
+
+    // Sits in the hidden cellSizeSlicer's empty area, just left of 🔍, so
+    // nothing else in the toolbar row has to move.
+    private func installFindButton() {
+        guard findButton == nil, let sizeButton = cellSizePopupButton, let bar = sizeButton.superview else { return }
+        let button = UIButton(type: .system)
+        button.setImage(UIImage(systemName: "text.magnifyingglass"), for: .normal)
+        button.accessibilityLabel = PanelStrings.find
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.addTarget(self, action: #selector(toggleFindPanel), for: .touchUpInside)
+        bar.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.trailingAnchor.constraint(equalTo: sizeButton.leadingAnchor, constant: -2),
+            button.centerYAnchor.constraint(equalTo: sizeButton.centerYAnchor),
+            button.widthAnchor.constraint(equalToConstant: 34),
+            button.heightAnchor.constraint(equalToConstant: 30)
+        ])
+        bar.bringSubview(toFront: button)
+        findButton = button
+    }
+
+    @objc func toggleFindPanel() {
+        if let open = findPanel {
+            open.close()
+            return
+        }
+        let width = min(380, view.bounds.width - 16)
+        let panel = FindPanel(frame: CGRect(x: (view.bounds.width - width) / 2,
+                                            y: max(8, min(90, view.bounds.height - 120)),
+                                            width: width, height: 44))
+        panel.search = { [weak self] query, done in
+            self?.runFind(query, done)
+        }
+        panel.select = { [weak self] match, query in
+            self?.jumpToFindMatch(match, query: query) ?? false
+        }
+        panel.onClose = { [weak self] in
+            self?.findPanel = nil
+        }
+        view.addSubview(panel)
+        findPanel = panel
+        panel.focus()
+    }
+
+    private func closeFindPanel() {
+        findPanel?.close()
+    }
+
+    // Arrays are copy-on-write, so the snapshots are free here and the scan
+    // (up to ~1.4M cells) runs off the main thread without racing edits.
+    private func runFind(_ query: String, _ done: @escaping ([SheetFind.Match]) -> Void) {
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        let content = self.content, location = self.location
+        let fLocation = self.f_location, fCalculated = self.f_calculated
+        let visible: Set<Int>? = appd.rowFilterActive ? Set(appd.visibleRows) : nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = SheetFind.matches(query: query, content: content, location: location,
+                                          fLocation: fLocation, fCalculated: fCalculated,
+                                          visibleRows: visible)
+            DispatchQueue.main.async { done(found) }
+        }
+    }
+
+    // Selects the match through didSelectItemAt -- the same path as a tap,
+    // so the cursor, the input bar and the address label all follow.
+    // Returns false if the cell no longer shows the query (stale match).
+    private func jumpToFindMatch(_ match: SheetFind.Match, query: String) -> Bool {
+        let key = "\(match.col),\(match.row)"
+        guard let i = locationIndex(for: key) else { return false }
+        let shown: String
+        if let f = fLocationIndex(for: key), f < f_calculated.count {
+            shown = f_calculated[f]
+        } else {
+            shown = content[i]
+        }
+        guard SheetFind.contains(shown, query) else { return false }
+
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        var section = match.row
+        if appd.rowFilterActive {
+            guard let idx = appd.visibleRows.firstIndex(of: match.row) else { return false }
+            section = idx + 1
+        }
+        guard section < myCollectionView.numberOfSections,
+              match.col < myCollectionView.numberOfItems(inSection: section) else { return false }
+        let indexPath = IndexPath(item: match.col, section: section)
+
+        // Not animated: animated scrolls on huge sheets were the slow path
+        // before (see the CSV edit-scroll fix). The cell goes ~30% down from
+        // the top so it stays clear of the keyboard and the frozen headers.
+        if let attrs = myCollectionView.collectionViewLayout.layoutAttributesForItem(at: indexPath) {
+            let bounds = myCollectionView.bounds.size
+            let inset = myCollectionView.adjustedContentInset
+            let size = myCollectionView.contentSize
+            var x = attrs.frame.midX - bounds.width / 2
+            var y = attrs.frame.minY - bounds.height * 0.3
+            x = max(-inset.left, min(x, size.width - bounds.width + inset.right))
+            y = max(-inset.top, min(y, size.height - bounds.height + inset.bottom))
+            myCollectionView.setContentOffset(CGPoint(x: x, y: y), animated: false)
+        }
+        collectionView(myCollectionView, didSelectItemAt: indexPath)
+        return true
+    }
+
     private func installFormatPanelButton() {
         guard formatPanelButton == nil, let bar = cellSizeSlicer.superview else { return }
         let button = UIButton(type: .system)
