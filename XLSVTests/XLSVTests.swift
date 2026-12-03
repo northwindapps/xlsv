@@ -84,6 +84,31 @@ final class XLSVTests: XCTestCase {
         XCTAssertTrue(XMLValidator().validateXML(xmlString: out))
     }
 
+    func testStyleEditorUnderlineAndStrikeAppendFont() throws {
+        let editor = try XCTUnwrap(StyleTableEditor(stylesXML: sampleStylesXML))
+        let idx = editor.styleIndex(baseXf: 0, textColorHex: nil, bgColorHex: nil, fontSize: nil,
+                                    underline: true, strike: true)
+        XCTAssertTrue(editor.didChange)
+        XCTAssertEqual(idx, 2)
+        let out = editor.serializedXML()
+        XCTAssertTrue(out.contains("<font><strike/><u/><sz val=\"11\"/>"), "Excel child order: strike before u")
+        XCTAssertTrue(XMLValidator().validateXML(xmlString: out))
+
+        // Turning both off again lands back on the plain default font/xf.
+        let again = try XCTUnwrap(StyleTableEditor(stylesXML: out))
+        XCTAssertEqual(again.styleIndex(baseXf: idx, textColorHex: nil, bgColorHex: nil, fontSize: nil,
+                                        underline: false, strike: false), 0)
+    }
+
+    func testStyleEditorKeepsDoubleUnderlineOnUnrelatedEdit() throws {
+        let doubleU = sampleStylesXML.replacingOccurrences(
+            of: "<font><b/><sz val=\"11\"/>", with: "<font><b/><u val=\"double\"/><sz val=\"11\"/>")
+        let editor = try XCTUnwrap(StyleTableEditor(stylesXML: doubleU))
+        _ = editor.styleIndex(baseXf: 1, textColorHex: "#FF0000", bgColorHex: nil, fontSize: nil)
+        XCTAssertTrue(editor.serializedXML().contains("<font><b/><u val=\"double\"/><sz val=\"11\"/><color rgb=\"FFFF0000\"/>"),
+                      "a colour change must not turn a double underline into a single one")
+    }
+
     func testStyleEditorFontNameDropsSchemeAndFamily() throws {
         let editor = try XCTUnwrap(StyleTableEditor(stylesXML: sampleStylesXML))
         let idx = editor.styleIndex(baseXf: 0, textColorHex: nil, bgColorHex: nil, fontSize: nil,

@@ -28,6 +28,13 @@ class formatview: UIView {
     @IBOutlet weak var color14: UIButton!
     @IBOutlet weak var color15: UIButton!
     @IBOutlet weak var sizeslider: UISlider!
+
+    /// Font size as the panel shows it: "11", "10.5" -- the cell's real size,
+    /// not truncated (xlsx sizes can be fractional, e.g. 10.5 in Japanese forms).
+    static func sizeText(_ size: Double) -> String {
+        if size == size.rounded() { return String(Int(size)) }
+        return String(format: "%g", size)
+    }
     @IBOutlet weak var sizelabel: UILabel!
     
     @IBOutlet weak var fonttypeselector: UIPickerView!
@@ -75,11 +82,66 @@ class formatview: UIView {
         
         addSubview(view)
 
-        normalBoldItalicselector.setTitle(PanelStrings.normal, forSegmentAt: 0)
-        normalBoldItalicselector.setTitle(PanelStrings.bold, forSegmentAt: 1)
-        normalBoldItalicselector.setTitle(PanelStrings.italic, forSegmentAt: 2)
+        installFontToggles()
     }
-    
+
+    // Bold / Italic / Underline / Strikethrough as independent toggles (the old
+    // Normal|Bold|Italic segmented control couldn't combine styles). The xib's
+    // segmented control stays only as the layout slot: hidden, the toggles take
+    // its frame.
+    let boldButton = UIButton(type: .custom)
+    let italicButton = UIButton(type: .custom)
+    let underlineButton = UIButton(type: .custom)
+    let strikeButton = UIButton(type: .custom)
+
+    private func installFontToggles() {
+        guard let slot = normalBoldItalicselector, let host = slot.superview else { return }
+        slot.isHidden = true
+        let stack = UIStackView(arrangedSubviews: [boldButton, italicButton, underlineButton, strikeButton])
+        stack.axis = .horizontal
+        stack.distribution = .fillEqually
+        stack.spacing = 8
+        stack.frame = slot.frame
+        stack.autoresizingMask = slot.autoresizingMask
+        host.addSubview(stack)
+
+        let specs: [(UIButton, String, UIFont, [NSAttributedStringKey: Any], String)] = [
+            (boldButton, "B", .boldSystemFont(ofSize: 18), [:], PanelStrings.bold),
+            (italicButton, "I", .italicSystemFont(ofSize: 18), [:], PanelStrings.italic),
+            (underlineButton, "U", .systemFont(ofSize: 18), [.underlineStyle: NSUnderlineStyle.styleSingle.rawValue], PanelStrings.underline),
+            (strikeButton, "S", .systemFont(ofSize: 18), [.strikethroughStyle: NSUnderlineStyle.styleSingle.rawValue], PanelStrings.strikethrough),
+        ]
+        for (button, title, font, decoration, label) in specs {
+            button.setTitle(title, for: .normal)
+            button.titleLabel?.font = font
+            button.accessibilityLabel = label
+            button.layer.cornerRadius = 6
+            button.layer.borderWidth = 1
+            button.layer.borderColor = UIColor.systemBlue.cgColor
+            if !decoration.isEmpty {
+                for (state, color) in [(UIControlState.normal, UIColor.systemBlue), (UIControlState.selected, UIColor.white)] {
+                    var attrs = decoration
+                    attrs[.font] = font
+                    attrs[.foregroundColor] = color
+                    button.setAttributedTitle(NSAttributedString(string: title, attributes: attrs), for: state)
+                }
+            }
+        }
+        setFontToggles(bold: false, italic: false, underline: false, strike: false)
+    }
+
+    /// Shows the toggles' on/off state (filled blue = on).
+    func setFontToggles(bold: Bool, italic: Bool, underline: Bool, strike: Bool) {
+        for (button, on) in [(boldButton, bold), (italicButton, italic),
+                             (underlineButton, underline), (strikeButton, strike)] {
+            button.isSelected = on
+            button.backgroundColor = on ? .systemBlue : .clear
+            button.setTitleColor(.systemBlue, for: .normal)
+            button.setTitleColor(.white, for: .selected)
+            button.accessibilityTraits = on ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected) : UIAccessibilityTraitButton
+        }
+    }
+
     @objc func detectPan(_ recognizer:UIPanGestureRecognizer) {
          let translation  = recognizer.translation(in: self.superview)
          self.center = CGPoint(x: lastLocation.x + translation.x, y: lastLocation.y + translation.y)
@@ -165,21 +227,47 @@ enum CellFontCatalog {
 // dataSource/delegate for formatview.fonttypeselector. UIPickerView holds both
 // weakly, so formatview keeps this alive.
 final class FontFamilyPickerSource: NSObject, UIPickerViewDataSource, UIPickerViewDelegate {
-    var onSelect: ((Int) -> Void)?   // row in CellFontCatalog.entries
+    var onSelect: ((CellFontCatalog.Entry) -> Void)?
+
+    /// The cursor cell's font when it isn't one of CellFontCatalog.entries
+    /// (e.g. "Comic Sans MS" from the file): shown as an extra first row so the
+    /// panel names the real font instead of claiming "Default".
+    private(set) var fileFontName: String?
+
+    private var rows: [CellFontCatalog.Entry] {
+        guard let name = fileFontName else { return CellFontCatalog.entries }
+        return [CellFontCatalog.Entry(label: name, xlsxName: name)] + CellFontCatalog.entries
+    }
+
+    /// Point the picker at the cell's xlsx font name. `workbookDefault` is
+    /// fonts[0]; that name (or "") selects "Default".
+    func show(fontName name: String, workbookDefault: String, in picker: UIPickerView) {
+        let isDefault = name.isEmpty || name.caseInsensitiveCompare(workbookDefault) == .orderedSame
+        let listed = CellFontCatalog.entries.contains { $0.xlsxName?.caseInsensitiveCompare(name) == .orderedSame }
+        fileFontName = (isDefault || listed) ? nil : name
+        picker.reloadAllComponents()
+        let row: Int
+        if isDefault { row = fileFontName == nil ? 0 : 1 }
+        else if fileFontName != nil { row = 0 }
+        else { row = CellFontCatalog.row(forXlsxName: name) }
+        picker.selectRow(row, inComponent: 0, animated: false)
+    }
 
     func numberOfComponents(in pickerView: UIPickerView) -> Int { 1 }
 
     func pickerView(_ pickerView: UIPickerView, numberOfRowsInComponent component: Int) -> Int {
-        CellFontCatalog.entries.count
+        rows.count
     }
 
     func pickerView(_ pickerView: UIPickerView, rowHeightForComponent component: Int) -> CGFloat { 28 }
 
     func pickerView(_ pickerView: UIPickerView, viewForRow row: Int, forComponent component: Int, reusing view: UIView?) -> UIView {
         let label = (view as? UILabel) ?? UILabel()
-        let entry = CellFontCatalog.entries[row]
+        let entry = rows[row]
         label.text = entry.xlsxName == nil ? PanelStrings.defaultFont : entry.label
         label.textAlignment = .center
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.6
         if let name = entry.xlsxName, let family = CellFontCatalog.iosFamily(forXlsxName: name) {
             label.font = UIFont(descriptor: UIFontDescriptor(fontAttributes: [.family: family]), size: 16)
         } else {
@@ -189,7 +277,9 @@ final class FontFamilyPickerSource: NSObject, UIPickerViewDataSource, UIPickerVi
     }
 
     func pickerView(_ pickerView: UIPickerView, didSelectRow row: Int, inComponent component: Int) {
-        onSelect?(row)
+        let all = rows
+        guard row < all.count else { return }
+        onSelect?(all[row])
     }
 }
 
@@ -268,13 +358,7 @@ enum PanelStrings {
               "da": "Standard", "ar": "افتراضي"], en: "Default")
     }
 
-    // Format panel's normal/bold/italic segments.
-    static var normal: String {
-        pick(["ja": "標準", "zh": "常规", "zh-Hant": "標準",
-              "fr": "Normal", "de": "Normal", "es": "Normal",
-              "it": "Normale", "ru": "Обычный", "sv": "Normal",
-              "da": "Normal", "ar": "عادي"], en: "Normal")
-    }
+    // Format panel font-style toggles (accessibility labels).
 
     static var bold: String {
         pick(["ja": "太字", "zh": "粗体", "zh-Hant": "粗體",
@@ -288,6 +372,20 @@ enum PanelStrings {
               "fr": "Italique", "de": "Kursiv", "es": "Cursiva",
               "it": "Corsivo", "ru": "Курсив", "sv": "Kursiv",
               "da": "Kursiv", "ar": "مائل"], en: "Italic")
+    }
+
+    static var underline: String {
+        pick(["ja": "下線", "zh": "下划线", "zh-Hant": "底線",
+              "fr": "Souligné", "de": "Unterstrichen", "es": "Subrayado",
+              "it": "Sottolineato", "ru": "Подчёркнутый", "sv": "Understruken",
+              "da": "Understreget", "ar": "تسطير"], en: "Underline")
+    }
+
+    static var strikethrough: String {
+        pick(["ja": "取り消し線", "zh": "删除线", "zh-Hant": "刪除線",
+              "fr": "Barré", "de": "Durchgestrichen", "es": "Tachado",
+              "it": "Barrato", "ru": "Зачёркнутый", "sv": "Genomstruken",
+              "da": "Gennemstreget", "ar": "يتوسطه خط"], en: "Strikethrough")
     }
 
     // Cell-size patch panel's slider labels ("Width: 120").

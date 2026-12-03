@@ -42,6 +42,7 @@ final class StyleTableEditor {
         var bold = false
         var italic = false
         var underline = false
+        var underlineVal: String?  // "double", "singleAccounting", ... nil = single
         var strike = false
         var name: String?
         var family: String?
@@ -55,7 +56,10 @@ final class StyleTableEditor {
             if bold { s += "<b/>" }
             if italic { s += "<i/>" }
             if strike { s += "<strike/>" }
-            if underline { s += "<u/>" }
+            if underline {
+                if let val = underlineVal, val != "single" { s += "<u val=\"\(StyleTableEditor.xmlAttr(val))\"/>" }
+                else { s += "<u/>" }
+            }
             if let size = size { s += "<sz val=\"\(StyleTableEditor.trimNumber(size))\"/>" }
             if let rgb = colorRgb {
                 s += "<color rgb=\"\(rgb)\"/>"
@@ -175,17 +179,21 @@ final class StyleTableEditor {
 
     /// Returns an xf index that renders `baseXf`'s appearance with the given
     /// overrides applied. `textColorHex`/`bgColorHex` are "#RRGGBB" (or nil = keep);
-    /// `fontSize` is a point size (or nil = keep); `bold`/`italic` are nil = keep.
+    /// `fontSize` is a point size (or nil = keep); `bold`/`italic`/`underline`/
+    /// `strike` are nil = keep. Turning underline on writes a single underline;
+    /// an existing double/accounting underline is kept as long as it isn't toggled.
     /// `fontName` is an xlsx font name ("Arial"), nil = keep.
     /// Creates <font>/<fill>/<xf> entries as needed. Returns `baseXf` unchanged if
     /// nothing actually differs.
     func styleIndex(baseXf: Int, textColorHex: String?, bgColorHex: String?, fontSize: Double?,
-                    bold: Bool? = nil, italic: Bool? = nil, fontName: String? = nil) -> Int {
+                    bold: Bool? = nil, italic: Bool? = nil, underline: Bool? = nil, strike: Bool? = nil,
+                    fontName: String? = nil) -> Int {
         let safeBase = (baseXf >= 0 && baseXf < xfs.count) ? baseXf : 0
         let base = xfs[safeBase]
 
         var targetFontId = base.fontId
-        if textColorHex != nil || fontSize != nil || bold != nil || italic != nil || fontName != nil {
+        if textColorHex != nil || fontSize != nil || bold != nil || italic != nil
+            || underline != nil || strike != nil || fontName != nil {
             var font = (base.fontId >= 0 && base.fontId < fonts.count) ? fonts[base.fontId] : (fonts.first ?? FontSpec())
             if let hex = textColorHex, let argb = StyleTableEditor.argb(fromHex: hex) {
                 font.colorRgb = argb
@@ -197,6 +205,11 @@ final class StyleTableEditor {
             }
             if let bold = bold { font.bold = bold }
             if let italic = italic { font.italic = italic }
+            if let underline = underline, underline != font.underline {
+                font.underline = underline
+                font.underlineVal = nil
+            }
+            if let strike = strike { font.strike = strike }
             if let fontName = fontName, fontName != font.name {
                 font.name = fontName
                 // <scheme val="minor"/> makes Excel render the theme font and ignore
@@ -293,7 +306,9 @@ final class StyleTableEditor {
             case "i":
                 f.italic = (prop.element?.allAttributes["val"]?.text ?? "1") != "0"
             case "u":
-                f.underline = (prop.element?.allAttributes["val"]?.text ?? "single") != "none"
+                let val = prop.element?.allAttributes["val"]?.text ?? "single"
+                f.underline = val != "none"
+                f.underlineVal = f.underline ? val : nil
             case "strike":
                 f.strike = (prop.element?.allAttributes["val"]?.text ?? "1") != "0"
             case "name":

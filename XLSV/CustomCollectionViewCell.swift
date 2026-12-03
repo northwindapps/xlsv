@@ -223,6 +223,10 @@ class CustomCollectionViewCell: UICollectionViewCell {
         onSelectionHandlePan = nil
         setImageBadge(visible: false)
         onImageBadgeTap = nil
+        // Underline/strikethrough are attributed-text attributes, and UILabel
+        // keeps them when only .text is set later -- a reused cell would draw
+        // the next cell's text (even a header letter) struck through.
+        label2?.attributedText = nil
     }
 
     // 4辺のカスタム枠線をすべてクリアしてデフォルトの薄い網線に戻すメソッド

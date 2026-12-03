@@ -826,6 +826,14 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             while cellItalic.count <= i { cellItalic.append("0") }
             cellItalic[i] = italic ? "1" : "0"
         }
+        if let underline = edit.underline {
+            while cellUnderline.count <= i { cellUnderline.append("0") }
+            cellUnderline[i] = underline ? "1" : "0"
+        }
+        if let strike = edit.strike {
+            while cellStrike.count <= i { cellStrike.append("0") }
+            cellStrike[i] = strike ? "1" : "0"
+        }
         if let name = edit.fontName {
             while cellFontName.count <= i { cellFontName.append("") }
             cellFontName[i] = name
@@ -844,6 +852,8 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         let size = o < textsize.count ? Double(textsize[o]) : nil
         let bold = o < cellBold.count && cellBold[o] == "1"
         let italic = o < cellItalic.count && cellItalic[o] == "1"
+        let underline = o < cellUnderline.count && cellUnderline[o] == "1"
+        let strike = o < cellStrike.count && cellStrike[o] == "1"
         let fontName = o < cellFontName.count ? cellFontName[o] : ""
         let defaultSize = Double(appd.fontSizes.first ?? "")
 
@@ -851,7 +861,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         let plainFill = fill == "white" || fill.uppercased() == "#FFFFFF"
         let defaultFont = fontName.isEmpty || fontName == appd.fontNames.first
         let hasPending = pendingStyleChanges.edits[PendingStyleEditKey(sheetIndex: appd.wsSheetIndex, cellId: originRef)] != nil
-        guard hasPending || !plainText || !plainFill || bold || italic || !defaultFont
+        guard hasPending || !plainText || !plainFill || bold || italic || underline || strike || !defaultFont
                 || (size != nil && defaultSize != nil && size != defaultSize) else { return nil }
 
         var style = PendingStyleEdit()
@@ -860,6 +870,8 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         if let size = size, size > 0 { style.fontSize = size }
         style.bold = bold
         style.italic = italic
+        style.underline = underline
+        style.strike = strike
         if !fontName.isEmpty { style.fontName = fontName }
         return (originRef, style)
     }
@@ -1300,10 +1312,9 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             // UILabel has no bool for underline/strikethrough -- unlike bold/italic
             // those aren't font traits, they're paragraph-level text attributes, so
             // they need an NSAttributedString built from the label's already-final
-            // text/font/color. When neither applies, leave plain .text alone: UILabel
-            // resets its attributed storage whenever .text is set (already done above
-            // for every cell), so a reused cell won't carry over a previous cell's
-            // underline/strike.
+            // text/font/color. Setting .text does NOT clear a previous attributed
+            // underline/strike (UILabel keeps the old attributes), so
+            // CustomCollectionViewCell.prepareForReuse resets attributedText.
             if let i = locationIndex(for: key),
                i < cellUnderline.count, i < cellStrike.count,
                (cellUnderline[i] == "1" || cellStrike[i] == "1"),
@@ -5871,12 +5882,15 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
 
         panel.formatBackButton.addTarget(self, action: #selector(formatbackaction(_:)), for: .touchUpInside)
         panel.sizeslider.addTarget(self, action: #selector(sliderValueChanged(_:)), for: .valueChanged)
-        panel.normalBoldItalicselector?.addTarget(self, action: #selector(boldItalicChanged(_:)), for: .valueChanged)
+        panel.boldButton.addTarget(self, action: #selector(boldToggled(_:)), for: .touchUpInside)
+        panel.italicButton.addTarget(self, action: #selector(italicToggled(_:)), for: .touchUpInside)
+        panel.underlineButton.addTarget(self, action: #selector(underlineToggled(_:)), for: .touchUpInside)
+        panel.strikeButton.addTarget(self, action: #selector(strikeToggled(_:)), for: .touchUpInside)
         if let picker = panel.fonttypeselector {
             picker.isHidden = false
             picker.dataSource = panel.fontPickerSource
             picker.delegate = panel.fontPickerSource
-            panel.fontPickerSource.onSelect = { [weak self] row in self?.fontFamilyChanged(row: row) }
+            panel.fontPickerSource.onSelect = { [weak self] entry in self?.fontFamilyChanged(entry: entry) }
         }
 
         let colorButtons: [(UIButton?, Selector)] = [
@@ -5898,51 +5912,62 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             if i < textsize.count, let current = Double(textsize[i]), current > 0 {
                 panel.sizeslider.value = Float(min(max(current, Double(panel.sizeslider.minimumValue)),
                                                    Double(panel.sizeslider.maximumValue)))
-                panel.sizelabel.text = String(Int(current))
+                panel.sizelabel.text = formatview.sizeText(current)
             }
-            if i < cellBold.count, cellBold[i] == "1" {
-                panel.normalBoldItalicselector?.selectedSegmentIndex = 1
-            } else if i < cellItalic.count, cellItalic[i] == "1" {
-                panel.normalBoldItalicselector?.selectedSegmentIndex = 2
-            } else {
-                panel.normalBoldItalicselector?.selectedSegmentIndex = 0
-            }
+            panel.setFontToggles(bold: i < cellBold.count && cellBold[i] == "1",
+                                 italic: i < cellItalic.count && cellItalic[i] == "1",
+                                 underline: i < cellUnderline.count && cellUnderline[i] == "1",
+                                 strike: i < cellStrike.count && cellStrike[i] == "1")
         }
         // The picker shows the cursor cell's own font.
         if let i = location.index(of: cursor) {
             let name = i < cellFontName.count ? cellFontName[i] : ""
             let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
-            let isDefaultFont = name.caseInsensitiveCompare(appd.fontNames.first ?? "") == .orderedSame
-            panel.fonttypeselector?.selectRow(isDefaultFont ? 0 : CellFontCatalog.row(forXlsxName: name),
-                                              inComponent: 0, animated: false)
+            if let picker = panel.fonttypeselector {
+                panel.fontPickerSource.show(fontName: name, workbookDefault: appd.fontNames.first ?? "", in: picker)
+            }
         }
 
         Fview = panel
         view.addSubview(panel)
     }
 
-    // Normal / Bold / Italic segmented control on the format panel. Segment 1 ==
-    // bold, 2 == italic (the control can't express both at once -- a v1 limit).
-    // bold/italic are <font>-level in xlsx, resolved by StyleTableEditor.
-    @objc func boldItalicChanged(_ sender: UISegmentedControl) {
+    // Bold / Italic / Underline / Strikethrough toggles on the format panel.
+    // Each flips only its own style, from the state the button shows (the
+    // cursor cell's), and applies it to every target cell; the other styles
+    // stay as each cell has them. All are <font>-level in xlsx, resolved by
+    // StyleTableEditor.
+    @objc func boldToggled(_ sender: UIButton) { applyFontToggle(bold: !sender.isSelected) }
+    @objc func italicToggled(_ sender: UIButton) { applyFontToggle(italic: !sender.isSelected) }
+    @objc func underlineToggled(_ sender: UIButton) { applyFontToggle(underline: !sender.isSelected) }
+    @objc func strikeToggled(_ sender: UIButton) { applyFontToggle(strike: !sender.isSelected) }
+
+    private func applyFontToggle(bold: Bool? = nil, italic: Bool? = nil,
+                                 underline: Bool? = nil, strike: Bool? = nil) {
         let targets = formatTargets()
-        guard !targets.isEmpty else { return }
-        let bold = sender.selectedSegmentIndex == 1
-        let italic = sender.selectedSegmentIndex == 2
+        guard !targets.isEmpty, let panel = Fview else { return }
 
         let slots = ensureRenderSlots(targets)
         let maxSlot = slots.max() ?? 0
         while cellBold.count <= maxSlot { cellBold.append("0") }
         while cellItalic.count <= maxSlot { cellItalic.append("0") }
+        while cellUnderline.count <= maxSlot { cellUnderline.append("0") }
+        while cellStrike.count <= maxSlot { cellStrike.append("0") }
         let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
         for (t, i) in zip(targets, slots) {
-            cellBold[i] = bold ? "1" : "0"
-            cellItalic[i] = italic ? "1" : "0"
+            if let bold = bold { cellBold[i] = bold ? "1" : "0" }
+            if let italic = italic { cellItalic[i] = italic ? "1" : "0" }
+            if let underline = underline { cellUnderline[i] = underline ? "1" : "0" }
+            if let strike = strike { cellStrike[i] = strike ? "1" : "0" }
             if isExcel {
                 pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: t.ref,
-                                           bold: bold, italic: italic)
+                                           bold: bold, italic: italic, underline: underline, strike: strike)
             }
         }
+        panel.setFontToggles(bold: bold ?? panel.boldButton.isSelected,
+                             italic: italic ?? panel.italicButton.isSelected,
+                             underline: underline ?? panel.underlineButton.isSelected,
+                             strike: strike ?? panel.strikeButton.isSelected)
         if isExcel { updateUnsavedDataReminderVisibility() }
 
         myCollectionView.reloadData()
@@ -5952,8 +5977,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     // workbook's own default font (fonts[0], usually Calibri/Aptos/MS PGothic) so
     // choosing it really reverts the cell rather than writing some fixed name.
     // CSV has no font concept on disk -- preview only, like bold/italic.
-    func fontFamilyChanged(row: Int) {
-        let entry = CellFontCatalog.entries[row]
+    func fontFamilyChanged(entry: CellFontCatalog.Entry) {
         let targets = formatTargets()
         guard !targets.isEmpty else { return }
         let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
@@ -7226,7 +7250,8 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: cellId,
                                            textColorHex: fill.style.textColorHex, fillColorHex: fill.style.fillColorHex,
                                            fontSize: fill.style.fontSize, bold: fill.style.bold,
-                                           italic: fill.style.italic, fontName: fill.style.fontName)
+                                           italic: fill.style.italic, underline: fill.style.underline,
+                                           strike: fill.style.strike, fontName: fill.style.fontName)
                 if let gridKey = PendingStyleEditKey(sheetIndex: appd.wsSheetIndex, cellId: cellId).gridKey,
                    let i = locationIndex(for: gridKey) {
                     applyStyleEditToSlot(fill.style, at: i)

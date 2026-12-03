@@ -33,10 +33,13 @@ struct PendingStyleEdit {
     var fontSize: Double?       // points, nil = leave size as-is
     var bold: Bool?             // nil = leave as-is
     var italic: Bool?           // nil = leave as-is
+    var underline: Bool?        // nil = leave as-is
+    var strike: Bool?           // strikethrough, nil = leave as-is
     var fontName: String?       // xlsx <font><name val>, nil = leave as-is
 
     var isEmpty: Bool {
-        textColorHex == nil && fillColorHex == nil && fontSize == nil && bold == nil && italic == nil && fontName == nil
+        textColorHex == nil && fillColorHex == nil && fontSize == nil && bold == nil && italic == nil
+            && underline == nil && strike == nil && fontName == nil
     }
 }
 
@@ -47,7 +50,8 @@ final class PendingStyleChangeSet {
 
     func record(sheetIndex: Int, cellId: String,
                 textColorHex: String? = nil, fillColorHex: String? = nil, fontSize: Double? = nil,
-                bold: Bool? = nil, italic: Bool? = nil, fontName: String? = nil) {
+                bold: Bool? = nil, italic: Bool? = nil, underline: Bool? = nil, strike: Bool? = nil,
+                fontName: String? = nil) {
         let key = PendingStyleEditKey(sheetIndex: sheetIndex, cellId: cellId)
         var edit = edits[key] ?? PendingStyleEdit()
         if let textColorHex = textColorHex { edit.textColorHex = textColorHex }
@@ -55,6 +59,8 @@ final class PendingStyleChangeSet {
         if let fontSize = fontSize { edit.fontSize = fontSize }
         if let bold = bold { edit.bold = bold }
         if let italic = italic { edit.italic = italic }
+        if let underline = underline { edit.underline = underline }
+        if let strike = strike { edit.strike = strike }
         if let fontName = fontName { edit.fontName = fontName }
         guard !edit.isEmpty else { return }
         edits[key] = edit

@@ -3043,6 +3043,8 @@ class Service {
                                                   fontSize: delta.fontSize,
                                                   bold: delta.bold,
                                                   italic: delta.italic,
+                                                  underline: delta.underline,
+                                                  strike: delta.strike,
                                                   fontName: delta.fontName)
                     styleOverridesBySheet[key.sheetIndex, default: [:]][key.cellId] = newXf
                 }
