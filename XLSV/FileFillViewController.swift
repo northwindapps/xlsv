@@ -354,19 +354,6 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     var input_order = [String]()
     
     //User feedback
-    var selectingColor = "black"
-    var selectingSize = 10
-    var selectingBgColor = "white"
-    // Unlike Spreadsheet mode (ViewController.stickyStyle), selectingColor/
-    // BgColor/Size only *preview* on new cells here and aren't saved to the
-    // xlsx, and bold/italic don't carry over -- a deliberate difference, see
-    // todo.md "Carry-over (sticky) styles".
-    // Font picker's last pick this run -- see ViewController's copy.
-    var selectingFontRow: Int?
-    var stickyFontName: String? {
-        guard let row = selectingFontRow else { return nil }
-        return CellFontCatalog.entries[row].xlsxName
-    }
     
     //isExcelFile?
     var isExcel = false
@@ -955,9 +942,9 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             bgcolor.removeAll()
             tcolor.removeAll()
             for _ in 0..<location.count{
-                textsize.append(String(selectingSize))
-                bgcolor.append(selectingBgColor)
-                tcolor.append(selectingColor)
+                textsize.append("10")
+                bgcolor.append("white")
+                tcolor.append("black")
             }
         }
         
@@ -2030,6 +2017,16 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             // this, so always clear it outright.
             let __resolveCellStylesStart = CFAbsoluteTimeGetCurrent()
             if !isCSV {
+                // Start every sheet load from the plain default look.
+                // resolveCellStyles() only overwrites cells whose own xf sets
+                // a size/colour/fill, so whatever these arrays held before --
+                // the previous sheet's colours (when its cell count happened
+                // to match) or a 🎨 pick refilled into every slot -- showed on
+                // this sheet's unformatted cells until the next load.
+                // In-app edits come back via the pending-style overlay.
+                textsize = [String](repeating: "10", count: location.count)
+                bgcolor = [String](repeating: "white", count: location.count)
+                tcolor = [String](repeating: "black", count: location.count)
                 resolveCellStyles()
             } else {
                 cellBold.removeAll()
@@ -2129,11 +2126,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                 // Cell had no prior entry at all (e.g. a blank template cell
                 // never previously written to) -- readExcel2's reload has
                 // nothing to overwrite, so append a fresh slot the same way
-                // storeInput's "first entry" branch does. Style defaults match
-                // storeInput's own selectingSize/selectingBgColor/selectingColor
-                // initial values -- a toolbar style picked mid-session before
-                // the original edit isn't recoverable here, so this always
-                // falls back to the base style rather than guessing.
+                // storeInput's "first entry" branch does, with the same plain
+                // default style.
                 let letters = String(key.cellId.prefix(while: { $0.isLetter }))
                 let digits = String(key.cellId.drop(while: { $0.isLetter }))
                 guard let col = ehp.columnToNumber(letters), let row = Int(digits) else { continue }
@@ -4502,9 +4496,9 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                         locationIndex[destLocStr] = self.location.count
                         self.location.append(destLocStr)
                         self.content.append(item.value)
-                        self.textsize.append(String(self.selectingSize))
-                        self.tcolor.append(self.selectingColor)
-                        self.bgcolor.append(self.selectingBgColor)
+                        self.textsize.append("10")
+                        self.tcolor.append("black")
+                        self.bgcolor.append("white")
                         let excelCol = ExcelHelper().GetExcelColumnName(columnNumber: destCol)
                         self.locationInExcel.append("\(excelCol)\(destRow)")
                         self.cellStyleId.append("")
@@ -4515,9 +4509,19 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                 let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
                 let rlt = serviceInstance.testRangeOperationsBox(fp: appd.imported_xlsx_file_path,content: self.content, locationInExcel:self.locationInExcel, styleIds: self.cellStyleId, formulaXmls: self.cellFormulaXml )
                 
-                if rlt == nil{
-                    print("Something went wrong")
-                    return
+                // nil = exception, false = the sheet rewrite failed. Either
+                // way the file on disk is unchanged, so fall through to the
+                // reload below: it puts the grid back in step with the file
+                // (content was already mutated above) instead of leaving
+                // values on screen that were never saved.
+                if rlt != true {
+                    let failed = UIAlertController(title: nil, message: PanelStrings.pasteFailed, preferredStyle: .alert)
+                    failed.addAction(UIAlertAction(title: "OK", style: .default))
+                    // This handler runs while the confirm alert is still
+                    // dismissing; presenting immediately would be dropped.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        self.present(failed, animated: true)
+                    }
                 }
                 
                 self.f_calculated.removeAll()
@@ -5307,17 +5311,19 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         let rounded = Int(floor(panel.sizeslider.value))
         panel.sizelabel.text = String(rounded)
 
-        let IP :String = cursor
-        let i = ensureRenderSlot(cursorKey: IP, excelRef: isExcel ? getIndexlabelForExcel() : IP)
-        textsize[i] = String(rounded)
-        selectingSize = rounded
-
-        // xlsx: record the font-size change for the styles.xml rewrite on save.
-        if isExcel {
-            let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
-            pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: getIndexlabelForExcel(), fontSize: Double(rounded))
-            updateUnsavedDataReminderVisibility()
+        let targets = formatTargets()
+        guard !targets.isEmpty else { return }
+        let slots = ensureRenderSlots(targets)
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        for (t, i) in zip(targets, slots) {
+            textsize[i] = String(rounded)
+            // xlsx: record the font-size change for the styles.xml rewrite on
+            // save (see PendingStyleChangeSet / StyleTableEditor).
+            if isExcel {
+                pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: t.ref, fontSize: Double(rounded))
+            }
         }
+        if isExcel { updateUnsavedDataReminderVisibility() }
 
         myCollectionView.reloadData()
 
@@ -5547,10 +5553,11 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     // the storyboard never had one, so Fview (formatview) was unreachable.
     // MARK: - Find (read-only; see FindPanel.swift)
 
-    // Sits in the hidden cellSizeSlicer's empty area, just left of 🔍, so
-    // nothing else in the toolbar row has to move.
+    // Sits right of 🎨. (Left of 🔍, inside the hidden slider's space, was
+    // too narrow on iPhone and landed on top of MENU.) The Unsaved reminder
+    // was pinned right after 🎨 / the slider, so it is moved after this.
     private func installFindButton() {
-        guard findButton == nil, let sizeButton = cellSizePopupButton, let bar = sizeButton.superview else { return }
+        guard findButton == nil, let formatButton = formatPanelButton, let bar = formatButton.superview else { return }
         let button = UIButton(type: .system)
         button.setImage(UIImage(systemName: "text.magnifyingglass"), for: .normal)
         button.accessibilityLabel = PanelStrings.find
@@ -5558,13 +5565,35 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         button.addTarget(self, action: #selector(toggleFindPanel), for: .touchUpInside)
         bar.addSubview(button)
         NSLayoutConstraint.activate([
-            button.trailingAnchor.constraint(equalTo: sizeButton.leadingAnchor, constant: -2),
-            button.centerYAnchor.constraint(equalTo: sizeButton.centerYAnchor),
+            button.leadingAnchor.constraint(equalTo: formatButton.trailingAnchor, constant: 4),
+            button.centerYAnchor.constraint(equalTo: formatButton.centerYAnchor),
             button.widthAnchor.constraint(equalToConstant: 34),
             button.heightAnchor.constraint(equalToConstant: 30)
         ])
         bar.bringSubview(toFront: button)
         findButton = button
+
+        if let reminder = unsavedDataReiminderBUtton {
+            var owner: UIView? = reminder.superview
+            while let v = owner {
+                for c in v.constraints where c.isActive && c.firstItem === reminder && c.firstAttribute == .leading {
+                    c.isActive = false
+                }
+                owner = v.superview
+            }
+            reminder.leadingAnchor.constraint(equalTo: button.trailingAnchor, constant: 8).isActive = true
+            // The storyboard gives the reminder a fixed width (103pt in
+            // Spreadsheet), and the cell-address label to its right starts at
+            // its trailing edge. Size it to its 11pt "Unsaved"/"未保存" text
+            // instead, which frees more room than this button takes, so the
+            // address label isn't squeezed on narrow iPhones.
+            for c in reminder.constraints where c.isActive && c.firstItem === reminder
+                && c.firstAttribute == .width && c.secondItem == nil {
+                c.isActive = false
+            }
+            reminder.setContentHuggingPriority(.required, for: .horizontal)
+            reminder.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
     }
 
     @objc func toggleFindPanel() {
@@ -5731,11 +5760,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                 panel.normalBoldItalicselector?.selectedSegmentIndex = 0
             }
         }
-        // The picker shows the font last picked this run; before any pick, the
-        // cursor cell's own font.
-        if let row = selectingFontRow {
-            panel.fonttypeselector?.selectRow(row, inComponent: 0, animated: false)
-        } else if let i = location.index(of: cursor) {
+        // The picker shows the cursor cell's own font.
+        if let i = location.index(of: cursor) {
             let name = i < cellFontName.count ? cellFontName[i] : ""
             let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
             let isDefaultFont = name.caseInsensitiveCompare(appd.fontNames.first ?? "") == .orderedSame
@@ -5750,46 +5776,49 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     // Font-family picker -- see ViewController's copy ("Default" = the
     // workbook's fonts[0]; CSV is preview only).
     func fontFamilyChanged(row: Int) {
-        selectingFontRow = row
         let entry = CellFontCatalog.entries[row]
-        let IP = cursor
-        guard !IP.isEmpty else { return }
+        let targets = formatTargets()
+        guard !targets.isEmpty else { return }
         let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
         let defaultName = appd.fontNames.first.flatMap { $0.isEmpty ? nil : $0 } ?? "Calibri"
         let xlsxName = entry.xlsxName ?? (isExcel ? defaultName : "")
 
-        let i = ensureRenderSlot(cursorKey: IP, excelRef: isExcel ? getIndexlabelForExcel() : IP)
-        while cellFontName.count <= i { cellFontName.append("") }
-        cellFontName[i] = xlsxName
-
-        if isExcel {
-            pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: getIndexlabelForExcel(),
-                                       fontName: xlsxName)
-            updateUnsavedDataReminderVisibility()
+        let slots = ensureRenderSlots(targets)
+        let maxSlot = slots.max() ?? 0
+        while cellFontName.count <= maxSlot { cellFontName.append("") }
+        for (t, i) in zip(targets, slots) {
+            cellFontName[i] = xlsxName
+            if isExcel {
+                pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: t.ref,
+                                           fontName: xlsxName)
+            }
         }
+        if isExcel { updateUnsavedDataReminderVisibility() }
 
         myCollectionView.reloadData()
     }
 
     // Normal / Bold / Italic segmented control -- see ViewController's copy.
     @objc func boldItalicChanged(_ sender: UISegmentedControl) {
-        let IP = cursor
-        guard !IP.isEmpty else { return }
+        let targets = formatTargets()
+        guard !targets.isEmpty else { return }
         let bold = sender.selectedSegmentIndex == 1
         let italic = sender.selectedSegmentIndex == 2
 
-        let i = ensureRenderSlot(cursorKey: IP, excelRef: isExcel ? getIndexlabelForExcel() : IP)
-        while cellBold.count <= i { cellBold.append("0") }
-        while cellItalic.count <= i { cellItalic.append("0") }
-        cellBold[i] = bold ? "1" : "0"
-        cellItalic[i] = italic ? "1" : "0"
-
-        if isExcel {
-            let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
-            pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: getIndexlabelForExcel(),
-                                       bold: bold, italic: italic)
-            updateUnsavedDataReminderVisibility()
+        let slots = ensureRenderSlots(targets)
+        let maxSlot = slots.max() ?? 0
+        while cellBold.count <= maxSlot { cellBold.append("0") }
+        while cellItalic.count <= maxSlot { cellItalic.append("0") }
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        for (t, i) in zip(targets, slots) {
+            cellBold[i] = bold ? "1" : "0"
+            cellItalic[i] = italic ? "1" : "0"
+            if isExcel {
+                pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: t.ref,
+                                           bold: bold, italic: italic)
+            }
         }
+        if isExcel { updateUnsavedDataReminderVisibility() }
 
         myCollectionView.reloadData()
     }
@@ -5809,7 +5838,7 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     // Writes the values back through the normal commit path (storeInput +
     // excelEntry), so pending xlsx changes, formula recalc and the refresh
     // behave exactly as for a typed edit. isReplaying keeps the replay out of
-    // the undo history and off the carry-over styling.
+    // the undo history.
     private func replayCellEdits(_ records: [CellEditRecord], useOldValues: Bool) {
         guard !records.isEmpty else { return }
         let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
@@ -5865,10 +5894,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
             FONTEDIT = "color=water"
-            selectingColor="water"
         }else if Fview.fontsegment.selectedSegmentIndex == 1{
             FONTEDIT = "bg=water"
-            selectingBgColor="water"
         }
         
         fonteditmode()
@@ -5883,10 +5910,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
             FONTEDIT = "color=brown"
-            selectingColor="brown"
         }else if Fview.fontsegment.selectedSegmentIndex == 1{
             FONTEDIT = "bg=brown"
-            selectingBgColor="brown"
         }
         
         fonteditmode()
@@ -5900,10 +5925,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
             FONTEDIT = "color=white"
-            selectingColor="white"
         }else if Fview.fontsegment.selectedSegmentIndex == 1{
             FONTEDIT = "bg=white"
-            selectingBgColor="white"
         }
         
         fonteditmode()
@@ -5917,10 +5940,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
             FONTEDIT = "color=blue"
-            selectingColor="blue"
         }else if Fview.fontsegment.selectedSegmentIndex == 1{
             FONTEDIT = "bg=blue"
-            selectingBgColor="blue"
         }
         
         fonteditmode()
@@ -5934,10 +5955,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
             FONTEDIT = "color=magenta"
-            selectingColor="magenta"
         }else if Fview.fontsegment.selectedSegmentIndex == 1{
             FONTEDIT = "bg=magenta"
-            selectingBgColor="magenta"
         }
         
         fonteditmode()
@@ -5951,10 +5970,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
             FONTEDIT = "color=red"
-            selectingColor="red"
         }else if Fview.fontsegment.selectedSegmentIndex == 1{
             FONTEDIT = "bg=red"
-            selectingBgColor="red"
         }
         
         fonteditmode()
@@ -5968,10 +5985,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
             FONTEDIT = "color=orange"
-            selectingColor="orange"
         }else if Fview.fontsegment.selectedSegmentIndex == 1{
             FONTEDIT = "bg=orange"
-            selectingBgColor="orange"
         }
         
         fonteditmode()
@@ -5985,10 +6000,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
             FONTEDIT = "color=black"
-            selectingColor="black"
         }else if Fview.fontsegment.selectedSegmentIndex == 1{
             FONTEDIT = "bg=black"
-            selectingBgColor="black"
         }
         
         fonteditmode()
@@ -6002,10 +6015,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
             FONTEDIT = "color=green"
-            selectingColor="green"
         }else if Fview.fontsegment.selectedSegmentIndex == 1{
             FONTEDIT = "bg=green"
-            selectingBgColor="green"
         }
         
         fonteditmode()
@@ -6019,10 +6030,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
             FONTEDIT = "color=gray"
-            selectingColor="gray"
         }else if Fview.fontsegment.selectedSegmentIndex == 1{
             FONTEDIT = "bg=gray"
-            selectingBgColor="gray"
         }
         
         fonteditmode()
@@ -6036,10 +6045,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
             FONTEDIT = "color=purple"
-            selectingColor="purple"
         }else if Fview.fontsegment.selectedSegmentIndex == 1{
             FONTEDIT = "bg=purple"
-            selectingBgColor="purple"
         }
         
         fonteditmode()
@@ -6053,10 +6060,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
             FONTEDIT = "color=yellow"
-            selectingColor="yellow"
         }else if Fview.fontsegment.selectedSegmentIndex == 1{
             FONTEDIT = "bg=yellow"
-            selectingBgColor="yellow"
         }
         
         fonteditmode()
@@ -6070,10 +6075,8 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     {
         if Fview.fontsegment.selectedSegmentIndex == 0{
             FONTEDIT = "color=lightGray"
-            selectingColor="lightGray"
         }else if Fview.fontsegment.selectedSegmentIndex == 1{
             FONTEDIT = "bg=lightGray"
-            selectingBgColor="lightGray"
         }
         
         fonteditmode()
@@ -6709,17 +6712,17 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             switch UIDevice.current.userInterfaceIdiom {
             case .pad:
                 for _ in 0..<location.count{
-                    textsize.append(String(selectingSize))
-                    bgcolor.append(selectingBgColor)
-                    tcolor.append(selectingColor)
+                    textsize.append("10")
+                    bgcolor.append("white")
+                    tcolor.append("black")
                 }
                 break
                 
             default:
                 for _ in 0..<location.count{
-                    textsize.append(String(selectingSize))
-                    bgcolor.append(selectingBgColor)
-                    tcolor.append(selectingColor)
+                    textsize.append("10")
+                    bgcolor.append("white")
+                    tcolor.append("black")
                 }
                 break
             }
@@ -7277,9 +7280,6 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             // real xlsx write only happens at Export/Save
             // (flushPendingXlsxChangesIfNeeded).
             pendingXlsxChanges.record(sheetIndex: appd.wsSheetIndex, cellId: cellId, content: element, calculatedValue: calculated)
-            if let name = stickyFontName, !element.isEmpty, !undoStack.isReplaying {
-                pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: cellId, fontName: name)
-            }
             updateUnsavedDataReminderVisibility()
         }
         return true
@@ -7947,17 +7947,12 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                 cellStyleId.append("")
                 if !isCSV { cellFormulaXml.append("") }
 
-                // An undo/redo restoring a cell shouldn't pick up the format
-                // panel's current colour/size -- only typed cells do.
-                if undoStack.isReplaying {
-                    textsize.append("10")
-                    bgcolor.append("white")
-                    tcolor.append("black")
-                } else {
-                    textsize.append(String(selectingSize))
-                    bgcolor.append(selectingBgColor)
-                    tcolor.append(selectingColor)
-                }
+                // A new cell starts with the plain look. (Carrying the 🎨
+                // panel's last pick onto typed cells was removed 2026-12-04:
+                // it was invisible until you typed. Style a range instead.)
+                textsize.append("10")
+                bgcolor.append("white")
+                tcolor.append("black")
 
                 // First entry into a previously-empty cell -- locationInExcel
                 // needs a matching new entry appended (not rebuilt from scratch;
@@ -7973,10 +7968,6 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
                     recalculateAfterEdit(index: newIndex, posKey: IPd)
                 }
 
-            }
-            if let name = stickyFontName, !undoStack.isReplaying, let i = locationIndex(for: IPd) {
-                while cellFontName.count <= i { cellFontName.append("") }
-                cellFontName[i] = name
             }
         }else{
             if let i = locationIndex(for: IPd) {
@@ -8618,6 +8609,61 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
     // For xlsx it grows every array index-aligned with `location` (matching the
     // deferred-write reload path) so cellStyleId / cellFormulaXml / locationInExcel
     // never desync. Returns the slot index.
+    // MARK: - 🎨 panel targets (range styling)
+
+    // Cells the 🎨 panel acts on: the selected rectangle while the range panel
+    // is open (a drag-selection is live), otherwise just the cursor cell.
+    // tempRangeSelected is not cleared when the range panel closes, so the
+    // panel being on screen is what says the selection is still current.
+    // key = grid key "col,row" (real row), ref = A1 address.
+    func formatTargets() -> [(key: String, ref: String)] {
+        if let panel = rsview, panel.superview != nil, !tempRangeSelected.isEmpty {
+            var seen = Set<String>()
+            var targets: [(key: String, ref: String)] = []
+            targets.reserveCapacity(tempRangeSelected.count)
+            for ip in tempRangeSelected {
+                let row = realRow(forDisplaySection: ip.section)
+                guard ip.item > 0, row > 0 else { continue }
+                let key = "\(ip.item),\(row)"
+                guard seen.insert(key).inserted else { continue }
+                targets.append((key, getExcelColumnName(columnNumber: ip.item) + String(row)))
+            }
+            return targets
+        }
+        guard !cursor.isEmpty else { return [] }
+        return [(cursor, isExcel ? getIndexlabelForExcel() : cursor)]
+    }
+
+    // Batch ensureRenderSlot: looks existing cells up through the index cache
+    // and appends every missing one in one go. ensureRenderSlot's linear
+    // location.index(of:) per cell would be (range size x sheet size) on a
+    // big selection; the cache rebuilds once, on the next lookup.
+    func ensureRenderSlots(_ targets: [(key: String, ref: String)]) -> [Int] {
+        if targets.count == 1 {
+            return [ensureRenderSlot(cursorKey: targets[0].key, excelRef: targets[0].ref)]
+        }
+        var slots = [Int](repeating: -1, count: targets.count)
+        var missing: [Int] = []
+        for (n, t) in targets.enumerated() {
+            if let i = locationIndex(for: t.key) { slots[n] = i } else { missing.append(n) }
+        }
+        for n in missing {
+            let t = targets[n]
+            content.append("")
+            location.append(t.key)
+            if isExcel {
+                locationInExcel.append(t.ref)
+                cellStyleId.append("")
+                cellFormulaXml.append("")
+            }
+            textsize.append("10")
+            bgcolor.append("white")
+            tcolor.append("black")
+            slots[n] = location.count - 1
+        }
+        return slots
+    }
+
     @discardableResult
     func ensureRenderSlot(cursorKey: String, excelRef: String) -> Int {
         if let i = location.index(of: cursorKey) { return i }
@@ -8633,38 +8679,39 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         } else {
             content.append("")
             location.append(cursorKey)
-            textsize.append(String(selectingSize))
-            bgcolor.append(selectingBgColor)
-            tcolor.append(selectingColor)
+            textsize.append("10")
+            bgcolor.append("white")
+            tcolor.append("black")
         }
         return location.count - 1
     }
 
     func fonteditmode(){
-
-        let IP :String = cursor
         let isBg = FONTEDIT.hasPrefix("bg=")
         guard isBg || FONTEDIT.hasPrefix("color=") else { return }
         let value = FONTEDIT
             .replacingOccurrences(of: isBg ? "bg=" : "color=", with: "")
             .replacingOccurrences(of: " ", with: "")
 
-        let i = ensureRenderSlot(cursorKey: IP, excelRef: isExcel ? getIndexlabelForExcel() : IP)
-        if isBg { bgcolor[i] = value } else { tcolor[i] = value }
-
-        // xlsx: record the colour change so it persists into styles.xml on save.
-        if isExcel {
-            let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
-            let ref = getIndexlabelForExcel()
-            if let hex = cellColorHex(value) {
+        let targets = formatTargets()
+        guard !targets.isEmpty else { return }
+        let slots = ensureRenderSlots(targets)
+        // xlsx: record the colour change so it persists into styles.xml on
+        // save (see PendingStyleChangeSet / StyleTableEditor). CSV keeps using
+        // the JSON-sidecar path via formatbackaction -> saveAsLocalJson.
+        let hex = isExcel ? cellColorHex(value) : nil
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        for (t, i) in zip(targets, slots) {
+            if isBg { bgcolor[i] = value } else { tcolor[i] = value }
+            if let hex = hex {
                 if isBg {
-                    pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: ref, fillColorHex: hex)
+                    pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: t.ref, fillColorHex: hex)
                 } else {
-                    pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: ref, textColorHex: hex)
+                    pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: t.ref, textColorHex: hex)
                 }
             }
-            updateUnsavedDataReminderVisibility()
         }
+        if isExcel { updateUnsavedDataReminderVisibility() }
 
         myCollectionView.reloadData()
     }
@@ -9141,17 +9188,17 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
             switch UIDevice.current.userInterfaceIdiom {
             case .pad:
                 for _ in 0..<location.count{
-                    textsize.append(String(selectingSize))
-                    bgcolor.append(selectingBgColor)
-                    tcolor.append(selectingColor)
+                    textsize.append("10")
+                    bgcolor.append("white")
+                    tcolor.append("black")
                 }
                 break
                 
             default:
                 for _ in 0..<location.count{
-                    textsize.append(String(selectingSize))
-                    bgcolor.append(selectingBgColor)
-                    tcolor.append(selectingColor)
+                    textsize.append("10")
+                    bgcolor.append("white")
+                    tcolor.append("black")
                 }
                 break
             }

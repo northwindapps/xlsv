@@ -2450,12 +2450,15 @@ class Service {
                     }
                     
                     let xmlString = String(data: sheetData!, encoding: .utf8) ?? ""
-                    let pattern = "<sheetData.*?>.*?</sheetData>|<sheetData ?/>"
-                    if let range = xmlString.range(of: pattern, options: .regularExpression) {
-                        oldSheetDataPart = String(xmlString[range])
-                    } else {
+                    // Literal-anchor slice, not a regex: the old
+                    // "<sheetData.*?>.*?</sheetData>" never matched when the
+                    // sheet XML had line breaks inside <sheetData> ("." stops
+                    // at newlines), so the whole rewrite failed, and on big
+                    // sheets the lazy scan was slow. See sheetDataRange(in:).
+                    guard let sheetDataRange = Service.sheetDataRange(in: xmlString) else {
                         return false
                     }
+                    oldSheetDataPart = String(xmlString[sheetDataRange])
                     
                     var cells: [ExcelCell] = []
                     for i in 0..<locationInExcel.count {
@@ -2472,10 +2475,22 @@ class Service {
                         return $0.columnName < $1.columnName // ASC(A, B, C...)
                     }
 
-                    print(cells)
+                    // (No print(cells) here: it dumped every cell of the
+                    // sheet, which on a 1M+ cell sheet took longer than the
+                    // rewrite itself.)
                     let service = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
                     
                     let currentAry = testStringUniqueAry(url: shardStringXMLURL)
+                    // text -> first sharedStrings index. Was currentAry
+                    // .firstIndex(of:) per text cell: cells x uniqueStrings
+                    // comparisons, which hung paste/row-col ops on big sheets.
+                    var sharedStringIndex: [String: Int] = [:]
+                    if let ary = currentAry {
+                        sharedStringIndex.reserveCapacity(ary.count)
+                        for (i, str) in ary.enumerated() where sharedStringIndex[str] == nil {
+                            sharedStringIndex[str] = i
+                        }
+                    }
                     
                     var sheetXmlString = "<sheetData>"
                     var lastRowNumber = -1
@@ -2541,7 +2556,7 @@ class Service {
                             //Txt
                             // '=abc / 'text: the apostrophe is in-app only (see CellText)
                             let fileText = CellText.toFile(cell.content)
-                            let index = currentAry?.firstIndex(of: fileText)
+                            let index = sharedStringIndex[fileText]
                             if ((index != nil)){
                             sheetXmlString += "<c r=\"\(cell.excelRef)\"\(styleAttr) t=\"s\"><v>\(index!)</v></c>"
                             }else{
@@ -2566,7 +2581,8 @@ class Service {
                 
                
                 if oldSheetDataPart != "" {
-                    var updatedString = xmlString.replacingOccurrences(of: oldSheetDataPart, with: sheetXmlString)
+                    var updatedString = xmlString
+                    updatedString.replaceSubrange(sheetDataRange, with: sheetXmlString)
                     if let colRange = deletedColumnRange {
                         patchMergeCellsForDelete(in: &updatedString, isColumn: true, min: colRange.min, count: colRange.count)
                     }
@@ -4654,6 +4670,29 @@ class Service {
         return ""
     }
     
+    /// Range of the worksheet's whole <sheetData ...>...</sheetData> (or
+    /// self-closing <sheetData/>) element, found by literal anchors so it
+    /// works across line breaks and stays linear on multi-MB sheets.
+    static func sheetDataRange(in xml: String) -> Range<String.Index>? {
+        var searchFrom = xml.startIndex
+        while let open = xml.range(of: "<sheetData", range: searchFrom..<xml.endIndex) {
+            // Skip a longer tag name that merely starts with "sheetData".
+            guard open.upperBound < xml.endIndex else { return nil }
+            let next = xml[open.upperBound]
+            guard next == ">" || next == "/" || next == " " || next == "\t" || next == "\n" || next == "\r" else {
+                searchFrom = open.upperBound
+                continue
+            }
+            guard let tagEnd = xml.range(of: ">", range: open.upperBound..<xml.endIndex) else { return nil }
+            if xml[xml.index(before: tagEnd.lowerBound)] == "/" {
+                return open.lowerBound..<tagEnd.upperBound
+            }
+            guard let close = xml.range(of: "</sheetData>", range: tagEnd.upperBound..<xml.endIndex) else { return nil }
+            return open.lowerBound..<close.upperBound
+        }
+        return nil
+    }
+
     func testStringUniqueAry(url:URL? = nil)->[String]?{
         if let url2 = url{
             let xmlData = try? Data(contentsOf: url2)

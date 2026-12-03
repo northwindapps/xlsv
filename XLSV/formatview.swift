@@ -327,6 +327,20 @@ enum PanelStrings {
               "da": "Kopieret (\(count))", "ar": "تم النسخ (\(count))"], en: "Copied (\(count))")
     }
 
+    static var pasteFailed: String {
+        pick(["ja": "貼り付けできませんでした。シートは変更されていません。",
+              "zh": "无法粘贴。工作表未更改。", "zh-Hant": "無法貼上。工作表未變更。",
+              "fr": "Impossible de coller. La feuille n'a pas été modifiée.",
+              "de": "Einfügen fehlgeschlagen. Das Blatt wurde nicht geändert.",
+              "es": "No se pudo pegar. La hoja no se modificó.",
+              "it": "Impossibile incollare. Il foglio non è stato modificato.",
+              "ru": "Не удалось вставить. Лист не изменён.",
+              "sv": "Det gick inte att klistra in. Bladet har inte ändrats.",
+              "da": "Kunne ikke indsætte. Arket er ikke ændret.",
+              "ar": "تعذّر اللصق. لم يتم تغيير الورقة."],
+             en: "Couldn't paste. The sheet was not changed.")
+    }
+
     static var pasteCopiedValues: String {
         pick(["ja": "コピーした値を貼り付け", "zh": "粘贴已复制的值", "zh-Hant": "貼上已複製的值",
               "fr": "Coller les valeurs copiées", "de": "Kopierte Werte einfügen", "es": "Pegar valores copiados",

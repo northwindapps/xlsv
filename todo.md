@@ -413,23 +413,19 @@ JSON sidecar.
 Font-family picker -- done 2026-10-25 in both modes (Spreadsheet device-verified); see the
 section below for the original plan.
 
-### Carry-over ("sticky") styles -- Spreadsheet mode differs from Form Fill (2026-10-26)
+### Carry-over ("sticky") styles -- REMOVED 2026-12-04, replaced by range styling
 
-What the format panel's last choices do to cells typed *afterwards* in the same app run:
+Until 2026-12-04 the format panel's last choices (font, colour, fill, size, bold/italic)
+carried on to cells typed afterwards (`stickyStyle`, `stickyFontName`, `selecting*` in both
+controllers; Spreadsheet saved it, Form Fill previewed only). Removed by user decision: it was
+invisible until you typed, and in Form Fill it vanished on the next sheet load, which looked
+like a bug. Typed cells now always start with the plain look.
 
-| Setting | Spreadsheet mode (ViewController) | Form Fill (FileFillViewController) |
-|---|---|---|
-| Font | every typed cell; saved to xlsx | every typed cell; saved to xlsx |
-| Text colour / fill / size | new (empty) cells only; **saved to xlsx** | new cells only; **preview only, not saved** |
-| Bold / Italic | new cells only; **saved to xlsx** | not carried over |
+Range styling instead: while the range panel is open (a drag-selection is live), every 🎨
+action (colour, fill, size, bold/italic, font) applies to the whole selected rectangle --
+`formatTargets()` / `ensureRenderSlots()` in both controllers. Otherwise it applies to the
+cursor cell, as before. Next step, not built: copy/paste of format (format painter).
 
-- This difference is deliberate (user decision 2026-10-26) -- don't "fix" Form Fill to match
-  without asking.
-- Spreadsheet: `stickyStyle: PendingStyleEdit` (set in fonteditmode / sliderValueChanged /
-  boldItalicChanged) is recorded as a pending style edit for each brand-new cell in
-  `storeInput`'s add branch. Font: `selectingFontRow` / `stickyFontName` in both controllers.
-- Choosing "Default" stops the font carry-over; "Normal" stops bold/italic. Colour/size have no
-  off switch -- picking black / white / another size replaces them. Everything resets on relaunch.
 - Multi-cell fills (`1...10↓2`, `a:b:c→`, ...) copy the **start cell's** format (font, text
   colour, fill, size, bold/italic) onto every other cell they write, overwriting those cells'
   own format, Excel fill-handle style -- Spreadsheet mode only (`fillFormatSource`, set in

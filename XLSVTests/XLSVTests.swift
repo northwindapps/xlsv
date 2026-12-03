@@ -1223,3 +1223,33 @@ final class SheetFindTests: XCTestCase {
         XCTAssertTrue(found.isEmpty)
     }
 }
+
+// MARK: - Sheet rewrite: <sheetData> slice
+
+final class SheetDataRangeTests: XCTestCase {
+    private func slice(_ xml: String) -> String? {
+        Service.sheetDataRange(in: xml).map { String(xml[$0]) }
+    }
+
+    func testSingleLine() {
+        XCTAssertEqual(slice("<worksheet><sheetData><row r=\"1\"/></sheetData><mergeCells/></worksheet>"),
+                       "<sheetData><row r=\"1\"/></sheetData>")
+    }
+
+    func testLineBreaksInsideSheetData() {
+        // The old regex ("." stops at newlines) failed here, so paste was lost.
+        let xml = "<worksheet>\n<sheetData>\n  <row r=\"1\">\n    <c r=\"A1\"><v>1</v></c>\n  </row>\n</sheetData>\n</worksheet>"
+        XCTAssertEqual(slice(xml), "<sheetData>\n  <row r=\"1\">\n    <c r=\"A1\"><v>1</v></c>\n  </row>\n</sheetData>")
+    }
+
+    func testSelfClosingAndAttributes() {
+        XCTAssertEqual(slice("<worksheet><sheetData/></worksheet>"), "<sheetData/>")
+        XCTAssertEqual(slice("<worksheet><sheetData x=\"1\"></sheetData></worksheet>"), "<sheetData x=\"1\"></sheetData>")
+    }
+
+    func testMissingOrLookalike() {
+        XCTAssertNil(slice("<worksheet></worksheet>"))
+        XCTAssertNil(slice("<worksheet><sheetDataExt/></worksheet>"))
+        XCTAssertNil(slice("<worksheet><sheetData>unterminated"))
+    }
+}
