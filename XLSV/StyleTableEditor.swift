@@ -221,7 +221,10 @@ final class StyleTableEditor {
         }
 
         var targetFillId = base.fillId
-        if let hex = bgColorHex, let argb = StyleTableEditor.argb(fromHex: hex) {
+        if bgColorHex == "none" {
+            // Remove the fill (undo of a first fill). fills[0] is "none" by spec.
+            targetFillId = fills.firstIndex(where: { $0.rawMarker.contains("patternType=\"none\"") }) ?? 0
+        } else if let hex = bgColorHex, let argb = StyleTableEditor.argb(fromHex: hex) {
             targetFillId = findOrAppendFill(FillSpec(solidFgRgb: argb, rawMarker: ""))
         }
 

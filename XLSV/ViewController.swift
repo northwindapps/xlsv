@@ -814,7 +814,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
 
     private func applyStyleEditToSlot(_ edit: PendingStyleEdit, at i: Int) {
         if let hex = edit.textColorHex, i < tcolor.count { tcolor[i] = hex }
-        if let hex = edit.fillColorHex, i < bgcolor.count { bgcolor[i] = hex }
+        if let hex = edit.fillColorHex, i < bgcolor.count { bgcolor[i] = hex == "none" ? "white" : hex }
         if let size = edit.fontSize, i < textsize.count {
             textsize[i] = size == size.rounded() ? String(Int(size)) : String(size)
         }
@@ -3858,6 +3858,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     
     @objc func rowInsertOperation() {
         if isExcel {
+            let undoBefore = beginSnapshotStep()
             takeDailyBackup(msg: "before_rowInsert_")
             let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
             let sheetIdx = Int(appd.sheetNameIds[self.currentFileNameCollectionViewIdx.item])
@@ -3926,6 +3927,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             
             let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
             let rlt = serviceInstance.testRangeOperationsBox(fp: local_xlsx_file_path,content: content, locationInExcel:locationInExcel, styleIds: cellStyleId, formulaXmls: cellFormulaXml, insertedRowRange: (min: minRow, count: numberOfRowsToInsert) )
+            finishSnapshotStep(before: undoBefore, succeeded: rlt == true)
             
             if rlt == nil{
                 print("Something went wrong")
@@ -3970,7 +3972,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 appd.customSizedHeight.removeAll()
 
                 //                self.present(targetViewController, animated: true, completion: nil)
-                self.loadExcelSheet(idx: appd.wsSheetIndex){
+                self.loadExcelSheet(idx: appd.wsSheetIndex, clearUndo: false){
                     // Assuming `collectionView` is your UICollectionView instance
                     if let customLayout = self.myCollectionView.collectionViewLayout as? CustomCollectionViewLayout {
                         customLayout.resetCellAttrsDictionaryItemZindex()
@@ -3989,6 +3991,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     
     @objc func rowDeleteOperation() {
         if isExcel {
+            let undoBefore = beginSnapshotStep()
             takeDailyBackup(msg: "before_rowDelete_")
             let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
             let sheetIdx = Int(appd.sheetNameIds[self.currentFileNameCollectionViewIdx.item])
@@ -4065,6 +4068,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             
             let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
             let rlt = serviceInstance.testRangeOperationsBox(fp: local_xlsx_file_path,content: content, locationInExcel:locationInExcel, styleIds: cellStyleId, formulaXmls: cellFormulaXml, deletedRowRange: (min: minRow, count: numberOfRowsToDelete) )
+            finishSnapshotStep(before: undoBefore, succeeded: rlt == true)
             
             if rlt == nil{
                 print("Something went wrong")
@@ -4109,7 +4113,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 appd.customSizedHeight.removeAll()
 
                 //                self.present(targetViewController, animated: true, completion: nil)
-                self.loadExcelSheet(idx: appd.wsSheetIndex){
+                self.loadExcelSheet(idx: appd.wsSheetIndex, clearUndo: false){
                     // Assuming `collectionView` is your UICollectionView instance
                     if let customLayout = self.myCollectionView.collectionViewLayout as? CustomCollectionViewLayout {
                         customLayout.resetCellAttrsDictionaryItemZindex()
@@ -4128,6 +4132,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     
     @objc func columnInsertOperation(){
         if isExcel {
+            let undoBefore = beginSnapshotStep()
             takeDailyBackup(msg: "before_colInsert_")
             let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
             let sheetIdx = Int(appd.sheetNameIds[self.currentFileNameCollectionViewIdx.item])
@@ -4192,6 +4197,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             
             let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
             let rlt = serviceInstance.testRangeOperationsBox(fp: local_xlsx_file_path,content: content, locationInExcel:locationInExcel, styleIds: cellStyleId, formulaXmls: cellFormulaXml, insertedColumnRange: (min: minCol, count: numberOfColsToInsert) )
+            finishSnapshotStep(before: undoBefore, succeeded: rlt == true)
             
             if rlt == nil{
                 print("Something went wrong")
@@ -4236,7 +4242,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 appd.customSizedHeight.removeAll()
 
                 //                self.present(targetViewController, animated: true, completion: nil)
-                self.loadExcelSheet(idx: appd.wsSheetIndex){
+                self.loadExcelSheet(idx: appd.wsSheetIndex, clearUndo: false){
                     // Assuming `collectionView` is your UICollectionView instance
                     if let customLayout = self.myCollectionView.collectionViewLayout as? CustomCollectionViewLayout {
                         customLayout.resetCellAttrsDictionaryItemZindex()
@@ -4254,6 +4260,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     
     @objc func columnDeleteOperation() {
         if isExcel {
+            let undoBefore = beginSnapshotStep()
             takeDailyBackup(msg: "before_colDel_")
             let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
             let sheetIdx = Int(appd.sheetNameIds[self.currentFileNameCollectionViewIdx.item])
@@ -4326,6 +4333,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             
             let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
             let rlt = serviceInstance.testRangeOperationsBox(fp: local_xlsx_file_path,content: content, locationInExcel:locationInExcel, styleIds: cellStyleId, formulaXmls: cellFormulaXml, deletedColumnRange: (min: minCol, count: numberOfColsToDelete) )
+            finishSnapshotStep(before: undoBefore, succeeded: rlt == true)
             
             if rlt == nil{
                 print("Something went wrong")
@@ -4370,7 +4378,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 appd.customSizedHeight.removeAll()
 
                 //                self.present(targetViewController, animated: true, completion: nil)
-                self.loadExcelSheet(idx: appd.wsSheetIndex){
+                self.loadExcelSheet(idx: appd.wsSheetIndex, clearUndo: false){
                     // Assuming `collectionView` is your UICollectionView instance
                     if let customLayout = self.myCollectionView.collectionViewLayout as? CustomCollectionViewLayout {
                         customLayout.resetCellAttrsDictionaryItemZindex()
@@ -4389,6 +4397,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     
     @objc func clearSelectedCellContent(){
         if isExcel {
+            let undoBefore = beginSnapshotStep()
             takeDailyBackup(msg: "before_cellDel_")
             let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
             let sheetIdx = Int(appd.sheetNameIds[self.currentFileNameCollectionViewIdx.item])
@@ -4468,6 +4477,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
 
             let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
             let rlt = serviceInstance.testRangeOperationsBox(fp: local_xlsx_file_path,content: content, locationInExcel:locationInExcel, styleIds: cellStyleId, formulaXmls: cellFormulaXml )
+            finishSnapshotStep(before: undoBefore, succeeded: rlt == true)
             
             if rlt == nil{
                 print("Something went wrong")
@@ -4511,7 +4521,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                 appd.customSizedHeight.removeAll()
 
                 //                self.present(targetViewController, animated: true, completion: nil)
-                self.loadExcelSheet(idx: appd.wsSheetIndex){
+                self.loadExcelSheet(idx: appd.wsSheetIndex, clearUndo: false){
                     // Assuming `collectionView` is your UICollectionView instance
                     if let customLayout = self.myCollectionView.collectionViewLayout as? CustomCollectionViewLayout {
                         customLayout.resetCellAttrsDictionaryItemZindex()
@@ -4568,6 +4578,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
             )
             
             alert.addAction(UIAlertAction(title: PanelStrings.yes, style: .default) { _ in
+                let undoBefore = self.beginSnapshotStep()
                 self.takeDailyBackup(msg: "before_copyPaste_")
                 let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
                 let sheetIdx = Int(appd.sheetNameIds[self.currentFileNameCollectionViewIdx.item])
@@ -4620,6 +4631,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
 
                 let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
                 let rlt = serviceInstance.testRangeOperationsBox(fp: self.local_xlsx_file_path,content: self.content, locationInExcel:self.locationInExcel, styleIds: self.cellStyleId, formulaXmls: self.cellFormulaXml )
+                self.finishSnapshotStep(before: undoBefore, succeeded: rlt == true)
                 
                 // nil = exception, false = the sheet rewrite failed. Either
                 // way the file on disk is unchanged, so fall through to the
@@ -4664,7 +4676,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
                     appd.customSizedHeight.removeAll()
 
                     //                self.present(targetViewController, animated: true, completion: nil)
-                    self.loadExcelSheet(idx: appd.wsSheetIndex){
+                    self.loadExcelSheet(idx: appd.wsSheetIndex, clearUndo: false){
                         // Assuming `collectionView` is your UICollectionView instance
                         if let customLayout = self.myCollectionView.collectionViewLayout as? CustomCollectionViewLayout {
                             customLayout.resetCellAttrsDictionaryItemZindex()
@@ -5446,30 +5458,18 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         test.deleteJsonFile(title: filename)
     }
     
+    // A whole drag of the size slider is one undo step: touchDown starts a
+    // new coalescing token.
+    var sizeDragToken = 0
+    @objc func sliderTouchDown(_ sender: Any) { sizeDragToken += 1 }
+
     @objc func sliderValueChanged(_ sender:Any){
         guard let panel = Fview else { return }
         let rounded = Int(floor(panel.sizeslider.value))
         panel.sizelabel.text = String(rounded)
-
-        let targets = formatTargets()
-        guard !targets.isEmpty else { return }
-        let slots = ensureRenderSlots(targets)
-        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
-        for (t, i) in zip(targets, slots) {
-            textsize[i] = String(rounded)
-            // xlsx: record the font-size change for the styles.xml rewrite on
-            // save (see PendingStyleChangeSet / StyleTableEditor).
-            if isExcel {
-                pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: t.ref, fontSize: Double(rounded))
-            }
-        }
-        if isExcel { updateUnsavedDataReminderVisibility() }
-
-        myCollectionView.reloadData()
-
+        applyCellStyleToTargets(.size, String(rounded), coalesceKey: "size#\(sizeDragToken)")
         saveuserF()
         saveuserD()
-
     }
     
     private func configureCellSizeSlider() {
@@ -5882,6 +5882,7 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
 
         panel.formatBackButton.addTarget(self, action: #selector(formatbackaction(_:)), for: .touchUpInside)
         panel.sizeslider.addTarget(self, action: #selector(sliderValueChanged(_:)), for: .valueChanged)
+        panel.sizeslider.addTarget(self, action: #selector(sliderTouchDown(_:)), for: .touchDown)
         panel.boldButton.addTarget(self, action: #selector(boldToggled(_:)), for: .touchUpInside)
         panel.italicButton.addTarget(self, action: #selector(italicToggled(_:)), for: .touchUpInside)
         panel.underlineButton.addTarget(self, action: #selector(underlineToggled(_:)), for: .touchUpInside)
@@ -5944,33 +5945,15 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
 
     private func applyFontToggle(bold: Bool? = nil, italic: Bool? = nil,
                                  underline: Bool? = nil, strike: Bool? = nil) {
-        let targets = formatTargets()
-        guard !targets.isEmpty, let panel = Fview else { return }
-
-        let slots = ensureRenderSlots(targets)
-        let maxSlot = slots.max() ?? 0
-        while cellBold.count <= maxSlot { cellBold.append("0") }
-        while cellItalic.count <= maxSlot { cellItalic.append("0") }
-        while cellUnderline.count <= maxSlot { cellUnderline.append("0") }
-        while cellStrike.count <= maxSlot { cellStrike.append("0") }
-        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
-        for (t, i) in zip(targets, slots) {
-            if let bold = bold { cellBold[i] = bold ? "1" : "0" }
-            if let italic = italic { cellItalic[i] = italic ? "1" : "0" }
-            if let underline = underline { cellUnderline[i] = underline ? "1" : "0" }
-            if let strike = strike { cellStrike[i] = strike ? "1" : "0" }
-            if isExcel {
-                pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: t.ref,
-                                           bold: bold, italic: italic, underline: underline, strike: strike)
-            }
+        guard let panel = Fview else { return }
+        let pairs: [(CellStyleAttr, Bool?)] = [(.bold, bold), (.italic, italic), (.underline, underline), (.strike, strike)]
+        for (attr, on) in pairs {
+            if let on = on { applyCellStyleToTargets(attr, on ? "1" : "0") }
         }
         panel.setFontToggles(bold: bold ?? panel.boldButton.isSelected,
                              italic: italic ?? panel.italicButton.isSelected,
                              underline: underline ?? panel.underlineButton.isSelected,
                              strike: strike ?? panel.strikeButton.isSelected)
-        if isExcel { updateUnsavedDataReminderVisibility() }
-
-        myCollectionView.reloadData()
     }
 
     // Font-family picker on the format panel. "Default" resolves to the
@@ -5978,37 +5961,207 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     // choosing it really reverts the cell rather than writing some fixed name.
     // CSV has no font concept on disk -- preview only, like bold/italic.
     func fontFamilyChanged(entry: CellFontCatalog.Entry) {
-        let targets = formatTargets()
-        guard !targets.isEmpty else { return }
         let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
         let defaultName = appd.fontNames.first.flatMap { $0.isEmpty ? nil : $0 } ?? "Calibri"
-        let xlsxName = entry.xlsxName ?? (isExcel ? defaultName : "")
+        applyCellStyleToTargets(.fontName, entry.xlsxName ?? (isExcel ? defaultName : ""))
+    }
 
-        let slots = ensureRenderSlots(targets)
+    // MARK: - Cell formatting (🎨 panel + undo/redo)
+
+    /// The single path every formatting change takes: sets the per-cell
+    /// arrays, records the xlsx change (PendingStyleChangeSet), and records an
+    /// undo step unless replaying. Undo replays explicit old values through
+    /// here too, so it also works after the change was already saved.
+    func applyCellStyle(_ attr: CellStyleAttr, _ changes: [(key: String, ref: String, value: String)],
+                        recordUndo: Bool = true, coalesceKey: String? = nil) {
+        guard !changes.isEmpty else { return }
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        let slots = ensureRenderSlots(changes.map { (key: $0.key, ref: $0.ref) })
         let maxSlot = slots.max() ?? 0
-        while cellFontName.count <= maxSlot { cellFontName.append("") }
-        for (t, i) in zip(targets, slots) {
-            cellFontName[i] = xlsxName
+        let defaultFontName = appd.fontNames.first.flatMap { $0.isEmpty ? nil : $0 } ?? "Calibri"
+        var undo: [CellStyleRecord] = []
+
+        func set(_ array: inout [String], _ i: Int, _ value: String, pad: String) -> String {
+            while array.count <= maxSlot { array.append(pad) }
+            let old = array[i]
+            array[i] = value
+            return old
+        }
+
+        for (c, i) in zip(changes, slots) {
+            let old: String
+            var edit = PendingStyleEdit()
+            switch attr {
+            case .textColor:
+                old = set(&tcolor, i, c.value, pad: "black")
+                edit.textColorHex = cellColorHex(c.value) ?? "#000000"
+            case .fill:
+                old = set(&bgcolor, i, c.value, pad: "white")
+                // "white" is the unfilled default (and the white swatch): no fill.
+                edit.fillColorHex = (c.value == "white" || c.value.isEmpty) ? "none" : cellColorHex(c.value)
+            case .size:
+                old = set(&textsize, i, c.value, pad: "10")
+                edit.fontSize = Double(c.value)
+            case .bold:
+                old = set(&cellBold, i, c.value, pad: "0")
+                edit.bold = c.value == "1"
+            case .italic:
+                old = set(&cellItalic, i, c.value, pad: "0")
+                edit.italic = c.value == "1"
+            case .underline:
+                old = set(&cellUnderline, i, c.value, pad: "0")
+                edit.underline = c.value == "1"
+            case .strike:
+                old = set(&cellStrike, i, c.value, pad: "0")
+                edit.strike = c.value == "1"
+            case .fontName:
+                old = set(&cellFontName, i, c.value, pad: "")
+                edit.fontName = c.value.isEmpty ? defaultFontName : c.value
+            }
             if isExcel {
-                pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: t.ref,
-                                           fontName: xlsxName)
+                pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: c.ref,
+                                           textColorHex: edit.textColorHex, fillColorHex: edit.fillColorHex,
+                                           fontSize: edit.fontSize, bold: edit.bold, italic: edit.italic,
+                                           underline: edit.underline, strike: edit.strike, fontName: edit.fontName)
+            }
+            if old != c.value {
+                undo.append(CellStyleRecord(key: c.key, ref: c.ref, attr: attr, oldValue: old, newValue: c.value))
             }
         }
+        if recordUndo { undoStack.recordStyle(undo, coalesceKey: coalesceKey) }
         if isExcel { updateUnsavedDataReminderVisibility() }
-
         myCollectionView.reloadData()
     }
 
-    // MARK: - Undo / redo (cell values only) -- see CellEditUndoStack
+    /// Same value for every 🎨 target (the drag-selected range, else the cursor cell).
+    func applyCellStyleToTargets(_ attr: CellStyleAttr, _ value: String, coalesceKey: String? = nil) {
+        applyCellStyle(attr, formatTargets().map { (key: $0.key, ref: $0.ref, value: value) },
+                       coalesceKey: coalesceKey)
+    }
+
+    /// Re-reads the cursor cell into an open 🎨 panel (after undo/redo).
+    func refreshFormatPanelFromCursor() {
+        guard let panel = Fview, panel.superview != nil, let i = location.index(of: cursor) else { return }
+        if i < textsize.count, let current = Double(textsize[i]), current > 0 {
+            panel.sizeslider.value = Float(min(max(current, Double(panel.sizeslider.minimumValue)),
+                                               Double(panel.sizeslider.maximumValue)))
+            panel.sizelabel.text = formatview.sizeText(current)
+        }
+        panel.setFontToggles(bold: i < cellBold.count && cellBold[i] == "1",
+                             italic: i < cellItalic.count && cellItalic[i] == "1",
+                             underline: i < cellUnderline.count && cellUnderline[i] == "1",
+                             strike: i < cellStrike.count && cellStrike[i] == "1")
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        if let picker = panel.fonttypeselector {
+            panel.fontPickerSource.show(fontName: i < cellFontName.count ? cellFontName[i] : "",
+                                        workbookDefault: appd.fontNames.first ?? "", in: picker)
+        }
+    }
+
+    // MARK: - Snapshot undo for whole-sheet rewrites (see XlsxUndoSnapshot)
+
+    /// Call before paste / row-col insert-delete / delete values rewrite the
+    /// file. Flushes unsaved edits first so the copy matches the screen.
+    /// nil (CSV, flush or copy failure) = the operation won't be undoable.
+    func beginSnapshotStep() -> URL? {
+        guard isExcel, flushPendingXlsxChangesIfNeeded() else { return nil }
+        return XlsxUndoSnapshot.copy(of: local_xlsx_file_path)
+    }
+
+    /// Call right after the rewrite. Records the step, or -- when it can't be
+    /// undone -- clears the history like before (keys may have moved).
+    func finishSnapshotStep(before: URL?, succeeded: Bool) {
+        if succeeded, let before = before, let after = XlsxUndoSnapshot.copy(of: local_xlsx_file_path) {
+            undoStack.recordSnapshot(XlsxUndoSnapshot(before: before, after: after))
+            return
+        }
+        if let before = before { try? FileManager.default.removeItem(at: before) }
+        undoStack.clear()
+    }
+
+    /// Puts a snapshot back as the workbook and reloads the sheet. Unsaved
+    /// edits are dropped: every edit made after the operation has already been
+    /// undone (steps undo in order), so they are no longer wanted.
+    private func restoreUndoSnapshot(_ url: URL) {
+        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        let target = URL(fileURLWithPath: local_xlsx_file_path)
+        do {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+            try fm.copyItem(at: url, to: target)
+        } catch {
+            print("undo snapshot restore failed: \(error)")
+            undoStack.clear()
+            return
+        }
+        pendingXlsxChanges.clear()
+        pendingStyleChanges.clear()
+        updateUnsavedDataReminderVisibility()
+
+        f_calculated.removeAll()
+        f_content.removeAll()
+        content.removeAll()
+        location.removeAll()
+        f_location_alphabet.removeAll()
+        stringboxText = ""
+        tempRangeSelected = []
+        DispatchQueue.main.async {
+            // Same reload sequence as the operations themselves (see rowInsertOperation).
+            appd.collectionViewCellSizeChanged = 1
+            appd.cswLocation.removeAll()
+            appd.customSizedWidth.removeAll()
+            appd.cshLocation.removeAll()
+            appd.customSizedHeight.removeAll()
+            self.loadExcelSheet(idx: appd.wsSheetIndex, clearUndo: false) {
+                if let customLayout = self.myCollectionView.collectionViewLayout as? CustomCollectionViewLayout {
+                    customLayout.resetCellAttrsDictionaryItemZindex()
+                    customLayout.prepare()
+                    customLayout.invalidateLayout()
+                    self.myCollectionView.reloadData()
+                }
+            }
+        }
+    }
+
+    // MARK: - Undo / redo (values, formatting, whole-sheet ops) -- see CellEditUndoStack
 
     @objc func undoCellEdit() {
         guard let step = undoStack.popUndo() else { return }
-        replayCellEdits(step.reversed(), useOldValues: true)
+        replayStep(step.reversed(), useOldValues: true)
     }
 
     @objc func redoCellEdit() {
         guard let step = undoStack.popRedo() else { return }
-        replayCellEdits(step, useOldValues: false)
+        replayStep(step, useOldValues: false)
+    }
+
+    private func replayStep(_ entries: [UndoEntry], useOldValues: Bool) {
+        var values: [CellEditRecord] = []
+        var styles: [CellStyleRecord] = []
+        for entry in entries {
+            switch entry {
+            case .value(let r): values.append(r)
+            case .style(let r): styles.append(r)
+            case .snapshot(let snap):
+                // Always a step of its own (recordSnapshot).
+                restoreUndoSnapshot(useOldValues ? snap.before : snap.after)
+                return
+            }
+        }
+        if !styles.isEmpty {
+            var attrs: [CellStyleAttr] = []
+            for r in styles where !attrs.contains(r.attr) { attrs.append(r.attr) }
+            for attr in attrs {
+                let changes = styles.filter { $0.attr == attr }
+                    .map { (key: $0.key, ref: $0.ref, value: useOldValues ? $0.oldValue : $0.newValue) }
+                applyCellStyle(attr, changes, recordUndo: false)
+            }
+            refreshFormatPanelFromCursor()
+            saveuserF()
+            saveuserD()
+            if !isExcel { saveAsLocalJson(filename: "csv_sheet1") }
+        }
+        replayCellEdits(values, useOldValues: useOldValues)
     }
 
     // Writes the values back through the normal commit path (storeInput +
@@ -8662,28 +8815,8 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         let value = FONTEDIT
             .replacingOccurrences(of: isBg ? "bg=" : "color=", with: "")
             .replacingOccurrences(of: " ", with: "")
-
-        let targets = formatTargets()
-        guard !targets.isEmpty else { return }
-        let slots = ensureRenderSlots(targets)
-        // xlsx: record the colour change so it persists into styles.xml on
-        // save (see PendingStyleChangeSet / StyleTableEditor). CSV keeps using
-        // the JSON-sidecar path via formatbackaction -> saveAsLocalJson.
-        let hex = isExcel ? cellColorHex(value) : nil
-        let appd: AppDelegate = UIApplication.shared.delegate as! AppDelegate
-        for (t, i) in zip(targets, slots) {
-            if isBg { bgcolor[i] = value } else { tcolor[i] = value }
-            if let hex = hex {
-                if isBg {
-                    pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: t.ref, fillColorHex: hex)
-                } else {
-                    pendingStyleChanges.record(sheetIndex: appd.wsSheetIndex, cellId: t.ref, textColorHex: hex)
-                }
-            }
-        }
-        if isExcel { updateUnsavedDataReminderVisibility() }
-
-        myCollectionView.reloadData()
+        // CSV keeps using the JSON-sidecar path via formatbackaction -> saveAsLocalJson.
+        applyCellStyleToTargets(isBg ? .fill : .textColor, value)
     }
     
     

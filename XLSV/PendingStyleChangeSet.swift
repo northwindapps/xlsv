@@ -29,7 +29,7 @@ struct PendingStyleEditKey: Hashable {
 
 struct PendingStyleEdit {
     var textColorHex: String?   // "#RRGGBB", nil = leave text color as-is
-    var fillColorHex: String?   // "#RRGGBB", nil = leave fill as-is
+    var fillColorHex: String?   // "#RRGGBB" or "none" (remove fill), nil = leave fill as-is
     var fontSize: Double?       // points, nil = leave size as-is
     var bold: Bool?             // nil = leave as-is
     var italic: Bool?           // nil = leave as-is

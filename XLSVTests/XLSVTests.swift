@@ -147,7 +147,7 @@ final class XLSVTests: XCTestCase {
             stack.record(rec("2,1", "", "a"))   // a later Enter -> its own step
             XCTAssertEqual(stack.undoSteps.count, 2)
 
-            XCTAssertEqual(stack.popUndo()?.first?.location, "2,1")
+            if case .value(let r)? = stack.popUndo()?.first { XCTAssertEqual(r.location, "2,1") } else { XCTFail("expected a value entry") }
             XCTAssertTrue(stack.canRedo)
             stack.isReplaying = true
             stack.record(rec("2,1", "a", ""))  // the replay itself isn't recorded
@@ -159,6 +159,69 @@ final class XLSVTests: XCTestCase {
             nextTurn.fulfill()
         }
         wait(for: [nextTurn], timeout: 2)
+    }
+
+    func testUndoStackCoalescesSliderDragIntoOneStyleStep() {
+        let stack = CellEditUndoStack()
+        func size(_ old: String, _ new: String) -> CellStyleRecord {
+            CellStyleRecord(key: "1,1", ref: "A1", attr: .size, oldValue: old, newValue: new)
+        }
+        let done = expectation(description: "drag")
+        stack.recordStyle([size("11", "12")], coalesceKey: "size#1")
+        DispatchQueue.main.async {
+            stack.recordStyle([size("12", "13")], coalesceKey: "size#1")   // same drag, later turn
+            DispatchQueue.main.async {
+                stack.recordStyle([size("13", "14")], coalesceKey: "size#1")
+                XCTAssertEqual(stack.undoSteps.count, 1, "one drag = one undo step")
+                guard case .style(let r)? = stack.undoSteps.first?.first else { return XCTFail() }
+                XCTAssertEqual(r.oldValue, "11", "keeps the value from before the drag")
+                XCTAssertEqual(r.newValue, "14")
+                DispatchQueue.main.async {
+                    stack.recordStyle([size("14", "20")], coalesceKey: "size#2")   // next drag
+                    XCTAssertEqual(stack.undoSteps.count, 2)
+                    done.fulfill()
+                }
+            }
+        }
+        wait(for: [done], timeout: 2)
+    }
+
+    func testUndoStackKeepsOnlyNewestSnapshotsAndDeletesTheirFiles() throws {
+        let stack = CellEditUndoStack()
+        let fm = FileManager.default
+        func makeSnapshot() -> (XlsxUndoSnapshot, [URL]) {
+            let b = XlsxUndoSnapshot.directory.appendingPathComponent(UUID().uuidString + ".xlsx")
+            let a = XlsxUndoSnapshot.directory.appendingPathComponent(UUID().uuidString + ".xlsx")
+            fm.createFile(atPath: b.path, contents: Data("b".utf8))
+            fm.createFile(atPath: a.path, contents: Data("a".utf8))
+            return (XlsxUndoSnapshot(before: b, after: a), [b, a])
+        }
+        var firstFiles: [URL] = []
+        for n in 0..<(CellEditUndoStack.maxSnapshots + 1) {
+            let (snap, files) = makeSnapshot()
+            if n == 0 { firstFiles = files }
+            stack.recordSnapshot(snap)
+        }
+        XCTAssertEqual(stack.undoSteps.count, CellEditUndoStack.maxSnapshots)
+        XCTAssertTrue(stack.undoSteps.allSatisfy { $0.count == 1 && $0[0].isSnapshot }, "each snapshot is its own step")
+        XCTAssertFalse(fm.fileExists(atPath: firstFiles[0].path), "dropped snapshot's files are deleted")
+        XCTAssertFalse(fm.fileExists(atPath: firstFiles[1].path))
+
+        // Undo then a new edit: the redo step (and its files) goes away.
+        guard case .snapshot(let undone)? = stack.popUndo()?.first else { return XCTFail() }
+        let undoneFiles = [undone.before, undone.after]
+        stack.record(CellEditRecord(location: "1,1", oldValue: "", newValue: "x", timestamp: Date()))
+        XCTAssertFalse(stack.canRedo)
+        _ = undone   // last strong ref is this local
+        XCTAssertTrue(fm.fileExists(atPath: undoneFiles[0].path), "still referenced here")
+    }
+
+    func testStyleEditorNoneFillRemovesFill() throws {
+        let editor = try XCTUnwrap(StyleTableEditor(stylesXML: sampleStylesXML))
+        let red = editor.styleIndex(baseXf: 0, textColorHex: nil, bgColorHex: "#FF0000", fontSize: nil)
+        XCTAssertEqual(red, 2)
+        // Undo of that first fill: back to the original unfilled xf.
+        XCTAssertEqual(editor.styleIndex(baseXf: red, textColorHex: nil, bgColorHex: "none", fontSize: nil), 0)
     }
 
     func testPendingStyleKeyGridKey() {

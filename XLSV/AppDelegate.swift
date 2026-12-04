@@ -34,17 +34,85 @@ struct CellEditRecord {
     let timestamp: Date
 }
 
-// Undo/redo of cell *values* (not formatting) for the input bar's buttons.
+// One formatting change to one cell, for undo/redo. Values are the
+// controller's per-cell array strings: tcolor/bgcolor names or "#RRGGBB",
+// textsize ("10.5"), "1"/"0" for bold/italic/underline/strike, cellFontName.
+enum CellStyleAttr: Equatable {
+    case textColor, fill, size, bold, italic, underline, strike, fontName
+}
+
+struct CellStyleRecord {
+    let key: String      // "column,row" grid key
+    let ref: String      // A1 ref, for pendingStyleChanges
+    let attr: CellStyleAttr
+    let oldValue: String
+    var newValue: String
+}
+
+/// Whole-file before/after copies of the xlsx for operations that rewrite the
+/// sheet in one go (paste, row/column insert-delete, delete values). Undo puts
+/// `before` back and reloads; redo puts `after` back. The files are temp copies
+/// deleted with the last reference (the step leaving the stack).
+final class XlsxUndoSnapshot {
+    let before: URL
+    let after: URL
+
+    init(before: URL, after: URL) {
+        self.before = before
+        self.after = after
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: before)
+        try? FileManager.default.removeItem(at: after)
+    }
+
+    /// Emptied on first use per process (leftovers of a killed process).
+    static let directory: URL = {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("undoSnapshots", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    static func copy(of path: String) -> URL? {
+        guard !path.isEmpty else { return nil }
+        let url = directory.appendingPathComponent(UUID().uuidString + ".xlsx")
+        do {
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: url)
+            return url
+        } catch {
+            print("undo snapshot copy failed: \(error)")
+            return nil
+        }
+    }
+}
+
+enum UndoEntry {
+    case value(CellEditRecord)
+    case style(CellStyleRecord)
+    case snapshot(XlsxUndoSnapshot)
+
+    var isSnapshot: Bool {
+        if case .snapshot = self { return true }
+        return false
+    }
+}
+
+// Undo/redo for the input bar's buttons: cell values and formatting.
 // One step = every cell a single commit wrote (an Enter, a 1...10↓ fill, a
-// paste): records arriving in the same main-run-loop turn are grouped, and
-// the group closes on the next turn -- so callers don't have to bracket each
-// input path. Owned per controller; cleared on any full sheet load other
-// than a cell-edit refresh (sheet switch, row/col ops, file open), since a
-// "col,row" key from before those may point at a different cell after.
+// paste, a 🎨 change on a range): records arriving in the same main-run-loop
+// turn are grouped, and the group closes on the next turn -- so callers don't
+// have to bracket each input path. A size-slider drag fires many changes;
+// recordStyle's coalesceKey folds them into one step. Owned per controller;
+// cleared on any full sheet load other than a cell-edit refresh (sheet switch,
+// row/col ops, file open), since a "col,row" key from before those may point
+// at a different cell after.
 final class CellEditUndoStack {
-    private(set) var undoSteps: [[CellEditRecord]] = []
-    private(set) var redoSteps: [[CellEditRecord]] = []
+    private(set) var undoSteps: [[UndoEntry]] = []
+    private(set) var redoSteps: [[UndoEntry]] = []
     private var groupOpen = false
+    private var lastCoalesceKey: String?
     // Set while undo/redo replays values through storeInput, so the replay
     // isn't itself recorded (and callers can skip carry-over styling).
     var isReplaying = false
@@ -55,10 +123,57 @@ final class CellEditUndoStack {
 
     func record(_ edit: CellEditRecord) {
         guard !isReplaying else { return }
+        lastCoalesceKey = nil
+        append([.value(edit)])
+    }
+
+    /// `coalesceKey`: consecutive calls with the same non-nil key extend the
+    /// last step (keeping each cell's first oldValue) instead of adding one.
+    func recordStyle(_ edits: [CellStyleRecord], coalesceKey: String? = nil) {
+        guard !isReplaying, !edits.isEmpty else { return }
+        if let key = coalesceKey, key == lastCoalesceKey, redoSteps.isEmpty, var last = undoSteps.popLast() {
+            for edit in edits {
+                if let j = last.firstIndex(where: {
+                    if case .style(let r) = $0 { return r.key == edit.key && r.attr == edit.attr }
+                    return false
+                }), case .style(var r) = last[j] {
+                    r.newValue = edit.newValue
+                    last[j] = .style(r)
+                } else {
+                    last.append(.style(edit))
+                }
+            }
+            undoSteps.append(last)
+            onChange?()
+            return
+        }
+        lastCoalesceKey = coalesceKey
+        append(edits.map { UndoEntry.style($0) })
+    }
+
+    /// Whole-file snapshots cost disk, so only the newest few are kept; older
+    /// history (up to and including the oldest snapshot) is dropped with them.
+    static let maxSnapshots = 5
+
+    /// Always its own step: a snapshot restores the whole sheet.
+    func recordSnapshot(_ snapshot: XlsxUndoSnapshot) {
+        guard !isReplaying else { return }
+        lastCoalesceKey = nil
+        groupOpen = false
+        undoSteps.append([.snapshot(snapshot)])
+        redoSteps.removeAll()
+        while undoSteps.reduce(0, { $0 + $1.filter { $0.isSnapshot }.count }) > CellEditUndoStack.maxSnapshots,
+              let oldest = undoSteps.firstIndex(where: { $0.contains { $0.isSnapshot } }) {
+            undoSteps.removeFirst(oldest + 1)
+        }
+        onChange?()
+    }
+
+    private func append(_ entries: [UndoEntry]) {
         if groupOpen, !undoSteps.isEmpty {
-            undoSteps[undoSteps.count - 1].append(edit)
+            undoSteps[undoSteps.count - 1].append(contentsOf: entries)
         } else {
-            undoSteps.append([edit])
+            undoSteps.append(entries)
             redoSteps.removeAll()
             groupOpen = true
             DispatchQueue.main.async { [weak self] in self?.groupOpen = false }
@@ -67,17 +182,19 @@ final class CellEditUndoStack {
         onChange?()
     }
 
-    func popUndo() -> [CellEditRecord]? {
+    func popUndo() -> [UndoEntry]? {
         guard let step = undoSteps.popLast() else { return nil }
         groupOpen = false
+        lastCoalesceKey = nil
         redoSteps.append(step)
         onChange?()
         return step
     }
 
-    func popRedo() -> [CellEditRecord]? {
+    func popRedo() -> [UndoEntry]? {
         guard let step = redoSteps.popLast() else { return nil }
         groupOpen = false
+        lastCoalesceKey = nil
         undoSteps.append(step)
         onChange?()
         return step
@@ -88,6 +205,7 @@ final class CellEditUndoStack {
         undoSteps.removeAll()
         redoSteps.removeAll()
         groupOpen = false
+        lastCoalesceKey = nil
         onChange?()
     }
 }
