@@ -98,6 +98,8 @@
 		C11CE5701A2B3C4D5E6F7091 /* SheetImageReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11CE5701A2B3C4D5E6F7090 /* SheetImageReader.swift */; };
 		F1D0F1D0A1B2C3D4E5F60002 /* FindPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1D0F1D0A1B2C3D4E5F60001 /* FindPanel.swift */; };
 		F1D0F1D0A1B2C3D4E5F60004 /* SheetDuplicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1D0F1D0A1B2C3D4E5F60003 /* SheetDuplicator.swift */; };
+		F1D0F1D0A1B2C3D4E5F70002 /* XlsxIntegrityChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1D0F1D0A1B2C3D4E5F70001 /* XlsxIntegrityChecker.swift */; };
+		F1D0F1D0A1B2C3D4E5F70004 /* SheetDeleter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1D0F1D0A1B2C3D4E5F70003 /* SheetDeleter.swift */; };
 		D7AB1E570000000000000004 /* BuiltinTableStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7AB1E570000000000000003 /* BuiltinTableStyles.swift */; };
 		D7AB1E570000000000000002 /* SheetTableStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7AB1E570000000000000001 /* SheetTableStyles.swift */; };
 		D7AB1E570000000000000006 /* SheetConditionalFormats.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7AB1E570000000000000005 /* SheetConditionalFormats.swift */; };
@@ -244,6 +246,8 @@
 		C11CE5701A2B3C4D5E6F7090 /* SheetImageReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetImageReader.swift; sourceTree = "<group>"; };
 		F1D0F1D0A1B2C3D4E5F60001 /* FindPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FindPanel.swift; sourceTree = "<group>"; };
 		F1D0F1D0A1B2C3D4E5F60003 /* SheetDuplicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetDuplicator.swift; sourceTree = "<group>"; };
+		F1D0F1D0A1B2C3D4E5F70001 /* XlsxIntegrityChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XlsxIntegrityChecker.swift; sourceTree = "<group>"; };
+		F1D0F1D0A1B2C3D4E5F70003 /* SheetDeleter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetDeleter.swift; sourceTree = "<group>"; };
 		D7AB1E570000000000000003 /* BuiltinTableStyles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuiltinTableStyles.swift; sourceTree = "<group>"; };
 		D7AB1E570000000000000001 /* SheetTableStyles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetTableStyles.swift; sourceTree = "<group>"; };
 		D7AB1E570000000000000005 /* SheetConditionalFormats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetConditionalFormats.swift; sourceTree = "<group>"; };
@@ -402,6 +406,8 @@
 				C11CE5701A2B3C4D5E6F7090 /* SheetImageReader.swift */,
 				F1D0F1D0A1B2C3D4E5F60001 /* FindPanel.swift */,
 				F1D0F1D0A1B2C3D4E5F60003 /* SheetDuplicator.swift */,
+				F1D0F1D0A1B2C3D4E5F70001 /* XlsxIntegrityChecker.swift */,
+				F1D0F1D0A1B2C3D4E5F70003 /* SheetDeleter.swift */,
 				D7AB1E570000000000000003 /* BuiltinTableStyles.swift */,
 				D7AB1E570000000000000001 /* SheetTableStyles.swift */,
 				D7AB1E570000000000000005 /* SheetConditionalFormats.swift */,
@@ -741,6 +747,8 @@
 				C11CE5701A2B3C4D5E6F7091 /* SheetImageReader.swift in Sources */,
 				F1D0F1D0A1B2C3D4E5F60002 /* FindPanel.swift in Sources */,
 				F1D0F1D0A1B2C3D4E5F60004 /* SheetDuplicator.swift in Sources */,
+				F1D0F1D0A1B2C3D4E5F70002 /* XlsxIntegrityChecker.swift in Sources */,
+				F1D0F1D0A1B2C3D4E5F70004 /* SheetDeleter.swift in Sources */,
 				D7AB1E570000000000000004 /* BuiltinTableStyles.swift in Sources */,
 				D7AB1E570000000000000002 /* SheetTableStyles.swift in Sources */,
 				D7AB1E570000000000000006 /* SheetConditionalFormats.swift in Sources */,

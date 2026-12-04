@@ -10,6 +10,7 @@ import XCTest
 @testable import XLSV
 import CoreXLSX
 import ZIPFoundation
+import Zip
 final class XLSVTests: XCTestCase {
 
     override func setUpWithError() throws {
@@ -1545,5 +1546,275 @@ final class SheetDuplicatorTests: XCTestCase {
             parser.shouldProcessNamespaces = true
             XCTAssertTrue(parser.parse(), "not well-formed: \(doc.prefix(200))")
         }
+    }
+}
+
+// MARK: - XlsxIntegrityChecker
+
+final class XlsxIntegrityCheckerTests: XCTestCase {
+
+    private var work: URL!
+
+    override func setUpWithError() throws {
+        work = FileManager.default.temporaryDirectory.appendingPathComponent("integrity-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: work)
+    }
+
+    /// Unzips `xlsx` into a fresh package dir (same Zip library the app uses).
+    private func unpack(_ xlsx: URL) throws -> URL {
+        let dir = work.appendingPathComponent("pkg-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Zip refuses non-.zip extensions; service.swift copies to imported2.zip the same way.
+        let asZip = work.appendingPathComponent("src-\(UUID().uuidString).zip")
+        try FileManager.default.copyItem(at: xlsx, to: asZip)
+        defer { try? FileManager.default.removeItem(at: asZip) }
+        try Zip.unzipFile(asZip, destination: dir, overwrite: true, password: nil)
+        return dir
+    }
+
+    /// Rezips exactly the way service.swift does.
+    private func rezip(_ dir: URL) throws -> URL {
+        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        let z = try Zip.quickZipFiles(files, fileName: "integrity-\(UUID().uuidString)")
+        let dst = work.appendingPathComponent(z.lastPathComponent)
+        try FileManager.default.moveItem(at: z, to: dst)
+        return dst
+    }
+
+    private var template: URL {
+        get throws { try XCTUnwrap(Bundle.main.url(forResource: "initialXLSX", withExtension: "xlsx")) }
+    }
+
+    private func edit(_ dir: URL, _ rel: String, _ f: (String) -> String) throws {
+        let u = dir.appendingPathComponent(rel)
+        let s = try String(contentsOf: u, encoding: .utf8)
+        let t = f(s)
+        XCTAssertNotEqual(s, t, "edit to \(rel) did not change anything")
+        try t.write(to: u, atomically: true, encoding: .utf8)
+    }
+
+    private func assertRejected(_ name: String, expectKind: String, _ mutate: (URL) throws -> Void,
+                                file: StaticString = #filePath, line: UInt = #line) throws {
+        let original = try template
+        let dir = try unpack(original)
+        try mutate(dir)
+        let zip = try rezip(dir)
+        do {
+            try XlsxIntegrityChecker.verifySave(packageDirectory: dir, zip: zip, original: original)
+            XCTFail("\(name): expected rejection", file: file, line: line)
+        } catch let e as XlsxIntegrityError {
+            XCTAssertTrue(e.issues.contains { $0.key.hasPrefix(expectKind) },
+                          "\(name): expected \(expectKind), got \(e.issues.map(\.key))", file: file, line: line)
+        }
+    }
+
+    func testUnchangedRoundTripPasses() throws {
+        let original = try template
+        let dir = try unpack(original)
+        XCTAssertEqual(XlsxIntegrityChecker.issues(in: XlsxIntegrityChecker.package(directory: dir)).map(\.key), [])
+        let zip = try rezip(dir)
+        XCTAssertNoThrow(try XlsxIntegrityChecker.verifySave(packageDirectory: dir, zip: zip, original: original))
+    }
+
+    func testValidEditPasses() throws {
+        let original = try template
+        let dir = try unpack(original)
+        try edit(dir, "xl/worksheets/sheet1.xml") {
+            $0.replacingOccurrences(of: "</row></sheetData>",
+                                    with: "</row><row r=\"3\"><c r=\"B3\"><v>42</v></c><c r=\"D3\" s=\"0\"><f>B3*2</f><v>84</v></c></row></sheetData>")
+        }
+        let zip = try rezip(dir)
+        XCTAssertNoThrow(try XlsxIntegrityChecker.verifySave(packageDirectory: dir, zip: zip, original: original))
+    }
+
+    func testRejectsBrokenPackages() throws {
+        let sheet = "xl/worksheets/sheet1.xml"
+        try assertRejected("row order", expectKind: "rowOrder") { d in
+            try edit(d, sheet) { $0.replacingOccurrences(of: "</row></sheetData>", with: "</row><row r=\"1\"/></sheetData>") }
+        }
+        try assertRejected("cell order", expectKind: "cellOrder") { d in
+            try edit(d, sheet) { $0.replacingOccurrences(of: "<v>0</v></c></row>", with: "<v>0</v></c><c r=\"A1\"><v>1</v></c></row>") }
+        }
+        try assertRejected("style index", expectKind: "badStyleIndex") { d in
+            try edit(d, sheet) { $0.replacingOccurrences(of: "<c r=\"A1\" t=\"s\">", with: "<c r=\"A1\" s=\"7\" t=\"s\">") }
+        }
+        try assertRejected("shared string index", expectKind: "badSharedStringIndex") { d in
+            try edit(d, sheet) { $0.replacingOccurrences(of: "<v>0</v>", with: "<v>999</v>") }
+        }
+        try assertRejected("overlapping merges", expectKind: "overlappingMerge") { d in
+            try edit(d, sheet) { $0.replacingOccurrences(of: "</sheetData>", with: "</sheetData><mergeCells count=\"2\"><mergeCell ref=\"A1:C3\"/><mergeCell ref=\"B2:D4\"/></mergeCells>") }
+        }
+        try assertRejected("cols after sheetData", expectKind: "elementOrder") { d in
+            try edit(d, sheet) { $0.replacingOccurrences(of: "</sheetData>", with: "</sheetData><cols><col min=\"1\" max=\"1\" width=\"20\" customWidth=\"1\"/></cols>") }
+        }
+        try assertRejected("unbalanced tags", expectKind: "malformedXml") { d in
+            try edit(d, sheet) { $0.replacingOccurrences(of: "</row></sheetData>", with: "</sheetData>") }
+        }
+        try assertRejected("missing worksheet part", expectKind: "danglingRel") { d in
+            try FileManager.default.removeItem(at: d.appendingPathComponent("xl/worksheets/sheet3.xml"))
+        }
+        try assertRejected("stray file", expectKind: "noContentType") { d in
+            try Data("x".utf8).write(to: d.appendingPathComponent("xl/.DS_Store"))
+        }
+        try assertRejected("activeTab past last sheet", expectKind: "badSheetIndex") { d in
+            try edit(d, "xl/workbook.xml") { $0.replacingOccurrences(of: "activeTab=\"2\"", with: "activeTab=\"3\"") }
+        }
+        try assertRejected("print area on missing sheet", expectKind: "badLocalSheetId") { d in
+            try edit(d, "xl/workbook.xml") { $0.replacingOccurrences(of: "</sheets>", with: "</sheets><definedNames><definedName name=\"_xlnm.Print_Area\" localSheetId=\"3\">Sheet3!$A$1</definedName></definedNames>") }
+        }
+        try assertRejected("duplicate sheet name", expectKind: "dupSheetName") { d in
+            try edit(d, "xl/workbook.xml") { s in
+                s.replacingOccurrences(of: "name=\"Sheet2\"", with: "name=\"sheet1\"")
+            }
+        }
+    }
+
+    /// Pre-existing problems in the original must not block a save.
+    func testPreExistingIssueIsTolerated() throws {
+        let src = try unpack(try template)
+        try edit(src, "xl/worksheets/sheet1.xml") { $0.replacingOccurrences(of: "<c r=\"A1\" t=\"s\">", with: "<c r=\"A1\" s=\"7\" t=\"s\">") }
+        let brokenOriginal = try rezip(src)
+        let dir = try unpack(brokenOriginal)
+        try edit(dir, "xl/worksheets/sheet2.xml") { $0.replacingOccurrences(of: "<v>0</v></c></row>", with: "<v>0</v></c><c r=\"B1\"><v>5</v></c></row>") }
+        let zip = try rezip(dir)
+        XCTAssertNoThrow(try XlsxIntegrityChecker.verifySave(packageDirectory: dir, zip: zip, original: brokenOriginal))
+    }
+
+    /// Reports the checker's verdict on a directory of real-world files, and
+    /// verifies unpack -> rezip of each never gets rejected (no false positives
+    /// from the dir-vs-zip comparison). Set XLSV_INTEGRITY_DIR to run.
+    func testCorpusFalsePositives() throws {
+        guard let root = ProcessInfo.processInfo.environment["XLSV_INTEGRITY_DIR"] else {
+            throw XCTSkip("XLSV_INTEGRITY_DIR not set")
+        }
+        let fm = FileManager.default
+        let files = (fm.enumerator(atPath: root)?.allObjects as? [String] ?? [])
+            .filter { $0.lowercased().hasSuffix(".xlsx") }.sorted()
+        var kinds = [String: Int](), clean = 0, unreadable = 0, rejectedRoundTrips = [String]()
+        var unzipFailed = [String](), roundTripped = 0
+        var lines = [String]()
+        for rel in files {
+            let url = URL(fileURLWithPath: root).appendingPathComponent(rel)
+            guard let pkg = XlsxIntegrityChecker.package(zip: url) else { unreadable += 1; continue }
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let found = XlsxIntegrityChecker.issues(in: pkg)
+            let dt = CFAbsoluteTimeGetCurrent() - t0
+            if found.isEmpty { clean += 1 }
+            for i in found { kinds[String(i.key.split(separator: "|").first ?? ""), default: 0] += 1 }
+            lines.append(String(format: "%@\t%.3fs\t%@", rel, dt, found.map { "\($0.key) (\($0.detail))" }.joined(separator: "; ")))
+
+            guard let dir = try? unpack(url), let zip = try? rezip(dir) else { unzipFailed.append(rel); continue }
+            do {
+                try XlsxIntegrityChecker.verifySave(packageDirectory: dir, zip: zip, original: url)
+                roundTripped += 1
+            } catch { rejectedRoundTrips.append("\(rel): \(error)") }
+            try? fm.removeItem(at: dir); try? fm.removeItem(at: zip)
+        }
+        let report = lines.joined(separator: "\n")
+            + "\n\nfiles=\(files.count) clean=\(clean) unreadable=\(unreadable)\nkinds=\(kinds.sorted { $0.value > $1.value })\n"
+            + "roundTripped=\(roundTripped) unzipFailed=\(unzipFailed)\n"
+            + "rejectedRoundTrips=\(rejectedRoundTrips.count)\n" + rejectedRoundTrips.joined(separator: "\n")
+        if let out = ProcessInfo.processInfo.environment["XLSV_INTEGRITY_OUT"] {
+            try report.write(toFile: out, atomically: true, encoding: .utf8)
+        }
+        print(report)
+        XCTAssertEqual(rejectedRoundTrips, [])
+        XCTAssertGreaterThan(roundTripped, files.count / 2, "most files should round-trip")
+    }
+}
+
+final class ReplaceFileSafelyTests: XCTestCase {
+    func testReplacesExistingAndCreatesMissing() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("replace-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let src = dir.appendingPathComponent("new.zip"), dst = dir.appendingPathComponent("book.xlsx")
+        try Data("new".utf8).write(to: src)
+
+        try Data("old".utf8).write(to: dst)
+        try fm.replaceFileSafely(at: dst, withCopyOf: src)
+        XCTAssertEqual(try Data(contentsOf: dst), Data("new".utf8))
+        XCTAssertTrue(fm.fileExists(atPath: src.path), "source is copied, not consumed")
+
+        try fm.removeItem(at: dst)
+        try fm.replaceFileSafely(at: dst, withCopyOf: src)
+        XCTAssertEqual(try Data(contentsOf: dst), Data("new".utf8))
+
+        let leftovers = try fm.contentsOfDirectory(atPath: dir.path).filter { $0.contains(".saving-") }
+        XCTAssertEqual(leftovers, [], "no staging files left behind")
+    }
+}
+
+// MARK: - SheetDeleter
+
+extension XlsxIntegrityCheckerTests {
+
+    private func read(_ dir: URL, _ rel: String) throws -> String {
+        try String(contentsOf: dir.appendingPathComponent(rel), encoding: .utf8)
+    }
+
+    private func assertClean(_ dir: URL, file: StaticString = #filePath, line: UInt = #line) throws {
+        let issues = XlsxIntegrityChecker.issues(in: XlsxIntegrityChecker.package(directory: dir))
+        XCTAssertEqual(issues.map(\.key), [], file: file, line: line)
+        let zip = try rezip(dir)
+        XCTAssertNoThrow(try XlsxIntegrityChecker.verifySave(packageDirectory: dir, zip: zip, original: try template),
+                         file: file, line: line)
+    }
+
+    func testDeleteSheetLeavesValidPackage() throws {
+        let dir = try unpack(try template)
+        try SheetDeleter.deleteSheet(named: "Sheet1", packageDir: dir)
+        let fm = FileManager.default
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("xl/worksheets/sheet1.xml").path))
+        XCTAssertTrue(fm.fileExists(atPath: dir.appendingPathComponent("xl/worksheets/sheet2.xml").path))
+        XCTAssertFalse(try read(dir, "[Content_Types].xml").contains("sheet1.xml"))
+        XCTAssertFalse(try read(dir, "xl/workbook.xml").contains("\"Sheet1\""))
+        XCTAssertTrue(try read(dir, "xl/workbook.xml").contains("activeTab=\"1\""), "activeTab 2 -> 1")
+        try assertClean(dir)
+    }
+
+    /// Old code deleted "sheet<sheetId>.xml" -- the wrong file when ids and file numbers differ.
+    func testDeleteSheetUsesRelationshipTargetNotSheetId() throws {
+        let dir = try unpack(try template)
+        try edit(dir, "xl/workbook.xml") {
+            $0.replacingOccurrences(of: "name=\"Sheet1\" sheetId=\"1\"", with: "name=\"Sheet1\" sheetId=\"9\"")
+              .replacingOccurrences(of: "name=\"Sheet2\" sheetId=\"2\"", with: "name=\"Sheet2\" sheetId=\"1\"")
+        }
+        try SheetDeleter.deleteSheet(named: "Sheet1", packageDir: dir)  // rId1 -> worksheets/sheet1.xml
+        let fm = FileManager.default
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("xl/worksheets/sheet1.xml").path))
+        XCTAssertTrue(fm.fileExists(atPath: dir.appendingPathComponent("xl/worksheets/sheet2.xml").path), "Sheet2's data must survive")
+        try assertClean(dir)
+    }
+
+    func testDeleteSheetShiftsDefinedNamesAndHandlesSpecialNames() throws {
+        let dir = try unpack(try template)
+        try edit(dir, "xl/workbook.xml") {
+            $0.replacingOccurrences(of: "name=\"Sheet2\"", with: "name=\"A(1)&amp;B+\"")
+              .replacingOccurrences(of: "</sheets>", with: "</sheets><definedNames>"
+                + "<definedName name=\"_xlnm.Print_Area\" localSheetId=\"2\">Sheet3!$A$1:$B$2</definedName>"
+                + "<definedName name=\"_xlnm.Print_Area\" localSheetId=\"1\">'A(1)&amp;B+'!$A$1</definedName>"
+                + "<definedName name=\"total\">Sheet3!$A$1</definedName></definedNames>")
+        }
+        try SheetDeleter.deleteSheet(named: "A(1)&B+", packageDir: dir)
+        let wb = try read(dir, "xl/workbook.xml")
+        XCTAssertFalse(wb.contains("A(1)"), "sheet tag and its local name both gone")
+        XCTAssertTrue(wb.contains("localSheetId=\"1\">Sheet3!"), "Sheet3's print area shifted 2 -> 1")
+        XCTAssertTrue(wb.contains("name=\"total\""))
+        try assertClean(dir)
+    }
+
+    func testDeleteSheetRefusesLastVisibleSheet() throws {
+        let dir = try unpack(try template)
+        try SheetDeleter.deleteSheet(named: "Sheet1", packageDir: dir)
+        try SheetDeleter.deleteSheet(named: "Sheet2", packageDir: dir)
+        XCTAssertThrowsError(try SheetDeleter.deleteSheet(named: "Sheet3", packageDir: dir))
+        XCTAssertThrowsError(try SheetDeleter.deleteSheet(named: "Nope", packageDir: dir))
+        try assertClean(dir)
     }
 }

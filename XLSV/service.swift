@@ -2054,13 +2054,10 @@ class Service {
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
-                // Check if the destination file exists
-                if FileManager.default.fileExists(atPath: fpURL.path) {
-                    // If it exists, remove it
-                    try FileManager.default.removeItem(at: fpURL)
-                }
-                //overwrite or update xlsx
-                let rlt = try FileManager.default.copyItem(at: zipFilePath, to: fpURL)//productURL
+                // Refuse to replace the original if the rebuilt package is structurally broken.
+                try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
+                // Swap the new file in with one atomic replace: the original survives a crash/kill mid-save.
+                try FileManager.default.replaceFileSafely(at: fpURL, withCopyOf: zipFilePath)
                 
                 for fileURL in files {
                    do {
@@ -2642,13 +2639,10 @@ class Service {
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
-                // Check if the destination file exists
-                if FileManager.default.fileExists(atPath: fpURL.path) {
-                    // If it exists, remove it
-                    try FileManager.default.removeItem(at: fpURL)
-                }
-                //overwrite or update xlsx
-                let rlt = try FileManager.default.copyItem(at: zipFilePath, to: fpURL)//productURL
+                // Refuse to replace the original if the rebuilt package is structurally broken.
+                try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
+                // Swap the new file in with one atomic replace: the original survives a crash/kill mid-save.
+                try FileManager.default.replaceFileSafely(at: fpURL, withCopyOf: zipFilePath)
                 
                 for fileURL in files {
                    do {
@@ -2897,13 +2891,10 @@ class Service {
                 //appendingPathComponent("imported2.xlsx")
                 let __rezipStart = CFAbsoluteTimeGetCurrent()
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
-                // Check if the destination file exists
-                if FileManager.default.fileExists(atPath: fpURL.path) {
-                    // If it exists, remove it
-                    try FileManager.default.removeItem(at: fpURL)
-                }
-                //overwrite or update xlsx
-                let rlt = try FileManager.default.copyItem(at: zipFilePath, to: fpURL)//productURL
+                // Refuse to replace the original if the rebuilt package is structurally broken.
+                try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
+                // Swap the new file in with one atomic replace: the original survives a crash/kill mid-save.
+                try FileManager.default.replaceFileSafely(at: fpURL, withCopyOf: zipFilePath)
                 perfLog(String(format: "PERF testUpdateStringBox.rezipAndCopyBack: %.3fs", CFAbsoluteTimeGetCurrent() - __rezipStart))
                 
                 for fileURL in files {
@@ -3169,10 +3160,10 @@ class Service {
             let files = try FileManager.default.contentsOfDirectory(at: subdirectoryURL, includingPropertiesForKeys: nil)
             let fpURL = URL(fileURLWithPath: fp)
             let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
-            if FileManager.default.fileExists(atPath: fpURL.path) {
-                try FileManager.default.removeItem(at: fpURL)
-            }
-            try FileManager.default.copyItem(at: zipFilePath, to: fpURL)
+            // Refuse to replace the original if the rebuilt package is structurally broken.
+            try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
+            // Swap the new file in with one atomic replace: the original survives a crash/kill mid-save.
+            try FileManager.default.replaceFileSafely(at: fpURL, withCopyOf: zipFilePath)
 
             for fileURL in files {
                 try? FileManager.default.removeItem(at: fileURL)
@@ -3279,13 +3270,10 @@ class Service {
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
-                // Check if the destination file exists
-                if FileManager.default.fileExists(atPath: fpURL.path) {
-                    // If it exists, remove it
-                    try FileManager.default.removeItem(at: fpURL)
-                }
-                //overwrite or update xlsx
-                let rlt = try FileManager.default.copyItem(at: zipFilePath, to: fpURL)//productURL
+                // Refuse to replace the original if the rebuilt package is structurally broken.
+                try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
+                // Swap the new file in with one atomic replace: the original survives a crash/kill mid-save.
+                try FileManager.default.replaceFileSafely(at: fpURL, withCopyOf: zipFilePath)
                 
                 for fileURL in files {
                    do {
@@ -3412,13 +3400,10 @@ class Service {
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
-                // Check if the destination file exists
-                if FileManager.default.fileExists(atPath: fpURL.path) {
-                    // If it exists, remove it
-                    try FileManager.default.removeItem(at: fpURL)
-                }
-                //overwrite or update xlsx
-                let rlt = try FileManager.default.copyItem(at: zipFilePath, to: fpURL)//productURL
+                // Refuse to replace the original if the rebuilt package is structurally broken.
+                try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
+                // Swap the new file in with one atomic replace: the original survives a crash/kill mid-save.
+                try FileManager.default.replaceFileSafely(at: fpURL, withCopyOf: zipFilePath)
                 
                 for fileURL in files {
                    do {
@@ -3545,13 +3530,10 @@ class Service {
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
-                // Check if the destination file exists
-                if FileManager.default.fileExists(atPath: fpURL.path) {
-                    // If it exists, remove it
-                    try FileManager.default.removeItem(at: fpURL)
-                }
-                //overwrite or update xlsx
-                let rlt = try FileManager.default.copyItem(at: zipFilePath, to: fpURL)//productURL
+                // Refuse to replace the original if the rebuilt package is structurally broken.
+                try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
+                // Swap the new file in with one atomic replace: the original survives a crash/kill mid-save.
+                try FileManager.default.replaceFileSafely(at: fpURL, withCopyOf: zipFilePath)
                 
                 for fileURL in files {
                    do {
@@ -3678,13 +3660,10 @@ class Service {
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
-                // Check if the destination file exists
-                if FileManager.default.fileExists(atPath: fpURL.path) {
-                    // If it exists, remove it
-                    try FileManager.default.removeItem(at: fpURL)
-                }
-                //overwrite or update xlsx
-                let rlt = try FileManager.default.copyItem(at: zipFilePath, to: fpURL)//productURL
+                // Refuse to replace the original if the rebuilt package is structurally broken.
+                try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
+                // Swap the new file in with one atomic replace: the original survives a crash/kill mid-save.
+                try FileManager.default.replaceFileSafely(at: fpURL, withCopyOf: zipFilePath)
                 
                 for fileURL in files {
                    do {
@@ -3878,13 +3857,10 @@ class Service {
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
-                // Check if the destination file exists
-                if FileManager.default.fileExists(atPath: fpURL.path) {
-                    // If it exists, remove it
-                    try FileManager.default.removeItem(at: fpURL)
-                }
-                //overwrite or update xlsx
-                let rlt = try FileManager.default.copyItem(at: zipFilePath, to: fpURL)//productURL
+                // Refuse to replace the original if the rebuilt package is structurally broken.
+                try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
+                // Swap the new file in with one atomic replace: the original survives a crash/kill mid-save.
+                try FileManager.default.replaceFileSafely(at: fpURL, withCopyOf: zipFilePath)
                 
                 for fileURL in files {
                    do {
@@ -4017,89 +3993,26 @@ class Service {
                     print("Error deleting file:", error)
                 }
                 
-                //starts here
-                //workbook
-                let wkbookDirectoryURL = subdirectoryURL.appendingPathComponent("xl").appendingPathComponent("workbook.xml")
-                var xmlString3 = try? String(contentsOf: wkbookDirectoryURL)
-                var rIdValue = ""
-                var sheetIdValue = ""
-                var snippet = ""
-                //xl/workbook
-                // Define regex pattern to match the sheet snippet
-                let pattern = #"<sheet [^>]*name="\#(sheetname)"[^>]*>"#
-                if let range = xmlString3?.range(of: pattern, options: .regularExpression) {
-                    snippet = String(xmlString3![range])
-                    print("snippet",snippet) // Output: <sheet name="Sheet1" sheetId="1" r:id="rId1"/>
-                    let pattern2 = #"r:id="([^"]+)""#
-                    if let regex2 = try? NSRegularExpression(pattern: pattern2),
-                       let match2 = regex2.firstMatch(in: snippet, range: NSRange(snippet.startIndex..., in: snippet)) {
-                        if let range2 = Range(match2.range(at: 1), in: snippet) {
-                            rIdValue = String(snippet[range2])
-                            print(rIdValue) // Output: rId1
-                        }
-                    } else {
-                        print("r:id not found")
-                    }
-                    let pattern3 = #"sheetId="([^"]+)""#
-                    if let regex3 = try? NSRegularExpression(pattern: pattern3),
-                       let match3 = regex3.firstMatch(in: snippet, range: NSRange(snippet.startIndex..., in: snippet)) {
-                        if let range3 = Range(match3.range(at: 1), in: snippet) {
-                            sheetIdValue = String(snippet[range3])
-                            print(sheetIdValue) // Output: rId1
-                        }
-                    } else {
-                        print("sheetId not found")
-                    }
-                } else {
-                    print("Sheet not found")
+                // Remove the sheet and fix every part that refers to it (SheetDeleter).
+                // On failure nothing has been written, so the file stays as it was.
+                do {
+                    try SheetDeleter.deleteSheet(named: sheetname, packageDir: subdirectoryURL)
+                } catch {
+                    print("testDeleteSheetBox: \(error)")
+                    return nil
                 }
-                
-                
-                
-                if rIdValue != "" && snippet != "" && sheetIdValue != ""{
-                    xmlString3 = xmlString3?.replacingOccurrences(of: snippet, with: "")
-                    try? xmlString3?.write(to: wkbookDirectoryURL, atomically: true, encoding: .utf8)
-                    
-                    
-                    let sheetDirectoryURL = subdirectoryURL.appendingPathComponent("xl").appendingPathComponent("worksheets")
-                    
-                    
-                    let rIdValueNumber = numberOnlyString(text: rIdValue)
-                    let sheetIdValueNumber = numberOnlyString(text: sheetIdValue)
-                    //print("sheetFiles: ", sheetXMLFiles.count)
-                    //TODO delete the xml file
-                    let worksheetXMLURL = subdirectoryURL.appendingPathComponent("xl").appendingPathComponent("worksheets").appendingPathComponent("sheet" + String(sheetIdValueNumber)  + ".xml")
-                    try FileManager.default.removeItem(at: worksheetXMLURL)
-       
-                    //xl/_res/workbook
-                    let _relsDirectoryURL = subdirectoryURL.appendingPathComponent("xl").appendingPathComponent("_rels").appendingPathComponent("workbook.xml.rels")
-                    
-                    var xmlString = try? String(contentsOf: _relsDirectoryURL)
-                    let pattern_xlres = "<Relationship Id=\"\(rIdValue)\"[^>]+/>"
-                    if let range_xlres = xmlString?.range(of: pattern_xlres, options: .regularExpression) {
-                        let snippet_xlres = String(xmlString![range_xlres])
-                        print("snippet_xlres",snippet_xlres )
-                        xmlString = xmlString?.replacingOccurrences(of: snippet_xlres, with: "")
-                        try? xmlString?.write(to: _relsDirectoryURL, atomically: true, encoding: .utf8)
-                    } else {
-                        print("Relationship not found")
-                    }
-                }
-                
-                
+
+
                 //ready to zip
                 var files = try FileManager.default.contentsOfDirectory(at:subdirectoryURL, includingPropertiesForKeys: nil)
                 let fpURL = URL(fileURLWithPath: fp)
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
-                // Check if the destination file exists
-                if FileManager.default.fileExists(atPath: fpURL.path) {
-                    // If it exists, remove it
-                    try FileManager.default.removeItem(at: fpURL)
-                }
-                //overwrite or update xlsx
-                let rlt = try FileManager.default.copyItem(at: zipFilePath, to: fpURL)//productURL
+                // Refuse to replace the original if the rebuilt package is structurally broken.
+                try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
+                // Swap the new file in with one atomic replace: the original survives a crash/kill mid-save.
+                try FileManager.default.replaceFileSafely(at: fpURL, withCopyOf: zipFilePath)
                 
                 for fileURL in files {
                    do {
@@ -4262,13 +4175,10 @@ class Service {
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
-                // Check if the destination file exists
-                if FileManager.default.fileExists(atPath: fpURL.path) {
-                    // If it exists, remove it
-                    try FileManager.default.removeItem(at: fpURL)
-                }
-                //overwrite or update xlsx
-                let rlt = try FileManager.default.copyItem(at: zipFilePath, to: fpURL)//productURL
+                // Refuse to replace the original if the rebuilt package is structurally broken.
+                try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
+                // Swap the new file in with one atomic replace: the original survives a crash/kill mid-save.
+                try FileManager.default.replaceFileSafely(at: fpURL, withCopyOf: zipFilePath)
                 
                 for fileURL in files {
                    do {
@@ -4555,11 +4465,8 @@ class Service {
             let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
             
       
-            if FileManager.default.fileExists(atPath: backupURL.path) {
-                try FileManager.default.removeItem(at: backupURL)
-            }
-
-            try FileManager.default.copyItem(at: zipFilePath, to: backupURL)
+            // Swap the new file in with one atomic replace: the original survives a crash/kill mid-save.
+            try FileManager.default.replaceFileSafely(at: backupURL, withCopyOf: zipFilePath)
             
             files = try FileManager.default.contentsOfDirectory(at:backupDirURL!, includingPropertiesForKeys: nil)
             print("Bakup is made: ", files)

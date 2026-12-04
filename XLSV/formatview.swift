@@ -309,6 +309,28 @@ enum PanelStrings {
               "da": "Celleformat", "ar": "تنسيق الخلية"], en: "Cell format")
     }
 
+    static var saveBlockedTitle: String {
+        pick(["ja": "保存できませんでした", "zh": "无法保存", "zh-Hant": "無法儲存",
+              "fr": "Enregistrement impossible", "de": "Speichern nicht möglich", "es": "No se pudo guardar",
+              "it": "Impossibile salvare", "ru": "Не удалось сохранить", "sv": "Kunde inte spara",
+              "da": "Kunne ikke gemme", "ar": "تعذّر الحفظ"], en: "Couldn't save")
+    }
+
+    static var saveBlockedMessage: String {
+        pick(["ja": "この変更を保存するとファイルが壊れる可能性があるため、保存を中止しました。元のファイルはそのままです。",
+              "zh": "保存此更改可能会损坏文件，因此已停止保存。原文件保持不变。",
+              "zh-Hant": "儲存此變更可能會損壞檔案，因此已停止儲存。原始檔案保持不變。",
+              "fr": "Cette modification risquait d'endommager le fichier ; l'enregistrement a été annulé. Le fichier d'origine est intact.",
+              "de": "Diese Änderung hätte die Datei beschädigen können, daher wurde nicht gespeichert. Die Originaldatei ist unverändert.",
+              "es": "Este cambio podría dañar el archivo, así que no se guardó. El archivo original no se ha modificado.",
+              "it": "Questa modifica avrebbe potuto danneggiare il file, quindi non è stata salvata. Il file originale è invariato.",
+              "ru": "Это изменение могло повредить файл, поэтому сохранение отменено. Исходный файл не изменён.",
+              "sv": "Ändringen kunde ha skadat filen, så den sparades inte. Originalfilen är oförändrad.",
+              "da": "Ændringen kunne have beskadiget filen, så den blev ikke gemt. Den originale fil er uændret.",
+              "ar": "قد يؤدي هذا التغيير إلى تلف الملف، لذلك لم يتم الحفظ. الملف الأصلي لم يتغير."],
+             en: "This change would have damaged the file, so it wasn't saved. Your original file is unchanged.")
+    }
+
     static var find: String {
         pick(["ja": "検索", "zh": "查找", "zh-Hant": "尋找",
               "fr": "Rechercher", "de": "Suchen", "es": "Buscar",
