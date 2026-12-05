@@ -706,7 +706,10 @@ class Service {
         }
         if trimmed.hasPrefix("=") {
             let formula = xmlEscapeText(String(trimmed.dropFirst()))
-            if let fIdx = calculatedLocation.firstIndex(of: ref), fIdx < calculated.count {
+            // The app's "error" marker is never stored as the cached result:
+            // without a <v>, Excel just calculates the formula itself.
+            if let fIdx = calculatedLocation.firstIndex(of: ref), fIdx < calculated.count,
+               !FormulaResult.isAppError(calculated[fIdx]) {
                 let cachedValue = calculated[fIdx]
                 let typeAttr = Double(cachedValue) == nil ? " t=\"str\"" : ""
                 return "<c r=\"\(ref)\"\(styleAttr)\(typeAttr)><f>\(formula)</f><v>\(xmlEscapeText(cachedValue))</v></c>"

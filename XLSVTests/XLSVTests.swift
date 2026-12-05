@@ -1852,3 +1852,40 @@ extension XlsxIntegrityCheckerTests {
         XCTAssertEqual(XlsxIntegrityChecker.issues(in: XlsxIntegrityChecker.package(directory: dir)).map(\.key), [])
     }
 }
+
+final class FormulaShiftTests: XCTestCase {
+    private func s(_ f: String, _ c: Int, _ r: Int) -> String { FormulaShift.shift(f, dCol: c, dRow: r) }
+
+    func testRelativeAndAbsolute() {
+        XCTAssertEqual(s("B4*2", 1, 2), "C6*2")
+        XCTAssertEqual(s("SUM(A1:B2)", 0, 3), "SUM(A4:B5)")
+        XCTAssertEqual(s("$A$1+A1", 2, 2), "$A$1+C3")
+        XCTAssertEqual(s("$A1+A$1", 1, 1), "$A2+B$1")
+        XCTAssertEqual(s("b4*2", 1, 0), "C4*2", "lowercase refs shift and come out uppercase")
+        XCTAssertEqual(s("Z1", 1, 0), "AA1")
+    }
+
+    func testLeavesNonReferencesAlone() {
+        XCTAssertEqual(s("LOG10(A1)", 1, 1), "LOG10(B2)")
+        XCTAssertEqual(s("ATAN2(A1,B1)", 0, 1), "ATAN2(A2,B2)")
+        XCTAssertEqual(s("Sheet2!A1+1E5", 1, 1), "Sheet2!B2+1E5")
+        XCTAssertEqual(s("'Q1 2024'!A1", 0, 1), "'Q1 2024'!A2")
+        XCTAssertEqual(s("IF(A1=\"B2\",C3,\"x\")", 1, 0), "IF(B1=\"B2\",D3,\"x\")")
+        XCTAssertEqual(s("TAXES2023*A1", 0, 1), "TAXES2023*A2", "defined names untouched")
+    }
+
+    func testOffSheetBecomesRefError() {
+        XCTAssertEqual(s("A1+B2", 0, -1), "#REF!+B1")
+        XCTAssertEqual(s("A1", -1, 0), "#REF!")
+        XCTAssertEqual(s("A1", 0, 0), "A1")
+    }
+}
+
+final class FormulaResultTests: XCTestCase {
+    func testAppErrorMarker() {
+        XCTAssertTrue(FormulaResult.isAppError("error"))
+        XCTAssertTrue(FormulaResult.isAppError("Error"))
+        XCTAssertFalse(FormulaResult.isAppError("0"))
+        XCTAssertFalse(FormulaResult.isAppError("errors found"))
+    }
+}

@@ -4540,7 +4540,11 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
     // Values copied by the range panel's Copy button, as offsets from the copied
     // range's top-left; Paste writes them at the selected cell. Kept for the
     // session so the same block can be pasted more than once.
-    var rangeCopyBuffer: [(colOffset: Int, rowOffset: Int, value: String)] = []
+    var rangeCopyBuffer: [CopiedCell] = []
+    // Where the copied block came from: formulas shift by (destination - origin),
+    // and style indices are only meaningful inside the same workbook.
+    var rangeCopyOrigin = (col: 0, row: 0)
+    var rangeCopySourcePath = ""
 
     @objc func copySelectedCellContent() {
         guard isExcel, !tempRangeSelected.isEmpty else { return }
@@ -4555,14 +4559,26 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         let minCol = realRangeSelected.map { $0.item }.min() ?? 0
         let minRow = realRangeSelected.map { $0.section }.min() ?? 0
 
-        var buffer: [(colOffset: Int, rowOffset: Int, value: String)] = []
+        // 🎨 edits only reach cellStyleId when flushed -- copy the formatting the cells show.
+        if pendingStyleChanges.isDirty { _ = flushPendingXlsxChangesIfNeeded() }
+
+        var buffer: [CopiedCell] = []
         for each in realRangeSelected {
             if let idx = locationIndex(for: "\(each.item),\(each.section)") {
-                buffer.append((colOffset: each.item - minCol, rowOffset: each.section - minRow, value: content[idx]))
+                let raw = content[idx]
+                var shown = raw
+                if raw.hasPrefix("="), let k = fLocationIndex(for: location[idx]), k < f_calculated.count {
+                    shown = f_calculated[k]
+                }
+                buffer.append(CopiedCell(colOffset: each.item - minCol, rowOffset: each.section - minRow,
+                                         content: raw, value: shown,
+                                         styleId: idx < cellStyleId.count ? cellStyleId[idx] : ""))
             }
         }
         guard !buffer.isEmpty else { return }
         rangeCopyBuffer = buffer
+        rangeCopyOrigin = (col: minCol, row: minRow)
+        rangeCopySourcePath = local_xlsx_file_path
         // Panel stays open: tap the destination cell, then Paste.
         rsview?.copyandpaste.setTitle(PanelStrings.copied(buffer.count), for: .normal)
         rsview?.paste.isEnabled = true
@@ -4572,130 +4588,172 @@ class ViewController: UIViewController, UICollectionViewDataSource, UICollection
         if isExcel && currentindex != nil && !rangeCopyBuffer.isEmpty {
             let ecol = ExcelHelper().GetExcelColumnName(columnNumber: currentindex.item)
             let alert = UIAlertController(
-                title: PanelStrings.pasteCopiedValues,
+                title: PanelStrings.paste,
                 message: PanelStrings.pasteConfirm(count: rangeCopyBuffer.count, cell: ecol + String(realRow(forDisplaySection: currentindex.section))),
                 preferredStyle: .alert
             )
             
-            alert.addAction(UIAlertAction(title: PanelStrings.yes, style: .default) { _ in
-                let undoBefore = self.beginSnapshotStep()
-                self.takeDailyBackup(msg: "before_copyPaste_")
-                let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
-                let sheetIdx = Int(appd.sheetNameIds[self.currentFileNameCollectionViewIdx.item])
-                appd.wsSheetIndex = sheetIdx!
-                print("wsSheetIndex",appd.wsSheetIndex)
-
-
-                //find paste origin point
-                let destBaseCol = self.currentindex.item
-                let destBaseRow = self.realRow(forDisplaySection: self.currentindex.section)
-
-                var locationIndex: [String: Int] = [:]
-                locationIndex.reserveCapacity(self.location.count)
-                for (idx, loc) in self.location.enumerated() {
-                    if locationIndex[loc] == nil {
-                        locationIndex[loc] = idx
-                    }
-                }
-
-                let copyBuffer = self.rangeCopyBuffer
-
-                //start copying
-                for item in copyBuffer {
-                    let destCol = destBaseCol + item.colOffset
-                    let destRow = destBaseRow + item.rowOffset
-                    let destLocStr = "\(destCol),\(destRow)"
-
-                    if let existingIdx = locationIndex[destLocStr] {
-                        self.content[existingIdx] = item.value
-                        // The pasted value supersedes whatever formula was
-                        // here before -- see the matching fix in
-                        // reapplyPendingXlsxChanges for why a stale
-                        // preserved fragment can't be left in place.
-                        if existingIdx < self.cellFormulaXml.count {
-                            self.cellFormulaXml[existingIdx] = ""
-                        }
-                    } else {
-                        locationIndex[destLocStr] = self.location.count
-                        self.location.append(destLocStr)
-                        self.content.append(item.value)
-                        self.textsize.append("10")
-                        self.tcolor.append("black")
-                        self.bgcolor.append("white")
-                        let excelCol = ExcelHelper().GetExcelColumnName(columnNumber: destCol)
-                        self.locationInExcel.append("\(excelCol)\(destRow)")
-                        self.cellStyleId.append("")
-                        self.cellFormulaXml.append("")
-                    }
-                }
-
-                let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
-                let rlt = serviceInstance.testRangeOperationsBox(fp: self.local_xlsx_file_path,content: self.content, locationInExcel:self.locationInExcel, styleIds: self.cellStyleId, formulaXmls: self.cellFormulaXml )
-                self.finishSnapshotStep(before: undoBefore, succeeded: rlt == true)
-                
-                // nil = exception, false = the sheet rewrite failed. Either
-                // way the file on disk is unchanged, so fall through to the
-                // reload below: it puts the grid back in step with the file
-                // (content was already mutated above) instead of leaving
-                // values on screen that were never saved.
-                if rlt != true {
-                    let failed = UIAlertController(title: nil, message: PanelStrings.pasteFailed, preferredStyle: .alert)
-                    failed.addAction(UIAlertAction(title: "OK", style: .default))
-                    // This handler runs while the confirm alert is still
-                    // dismissing; presenting immediately would be dropped.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        self.present(failed, animated: true)
-                    }
-                }
-                
-                self.f_calculated.removeAll()
-                self.f_content.removeAll()
-                self.content.removeAll()
-                self.location.removeAll()
-                self.f_location_alphabet.removeAll()
-
-                //print("sheet changed",indexPath.item)
-                self.stringboxText = ""
-
-                print("go to file view")
-                self.tempRangeSelected = []
-
-
-                // Present the target view controller after LoadingFileController's view has appeared
-                DispatchQueue.main.async {
-                    // See matching comment on the row/col insert-delete operations --
-                    // setting collectionViewCellSizeChanged=1 and clearing
-                    // cswLocation/customSizedWidth here, right before loadExcelSheet,
-                    // rather than synchronously above, avoids the ordinary UIKit
-                    // layout pass consuming the flag early with not-yet-repopulated
-                    // width/merge data.
-                    appd.collectionViewCellSizeChanged = 1
-                    appd.cswLocation.removeAll()
-                    appd.customSizedWidth.removeAll()
-                    appd.cshLocation.removeAll()
-                    appd.customSizedHeight.removeAll()
-
-                    //                self.present(targetViewController, animated: true, completion: nil)
-                    self.loadExcelSheet(idx: appd.wsSheetIndex, clearUndo: false){
-                        // Assuming `collectionView` is your UICollectionView instance
-                        if let customLayout = self.myCollectionView.collectionViewLayout as? CustomCollectionViewLayout {
-                            customLayout.resetCellAttrsDictionaryItemZindex()
-                            customLayout.prepare()
-                            customLayout.invalidateLayout() // Call the method on the instance
-                            self.myCollectionView.reloadData()
-                        } else {
-                            print("CustomCollectionViewLayout is not set as the current layout")
-                        }
-                    }
-                    
-                }
-                
-            })
-            alert.addAction(UIAlertAction(title: PanelStrings.no, style: .cancel){ _ in
-            })
+            // Formatting can only travel within the workbook it was copied from
+            // (style indices point into that file's styles.xml).
+            let sameFile = self.rangeCopySourcePath == self.local_xlsx_file_path
+            alert.addAction(UIAlertAction(title: PanelStrings.paste, style: .default) { _ in self.performPaste(mode: .all) })
+            alert.addAction(UIAlertAction(title: PanelStrings.pasteValuesOnly, style: .default) { _ in self.performPaste(mode: .values) })
+            if sameFile {
+                alert.addAction(UIAlertAction(title: PanelStrings.pasteFormattingOnly, style: .default) { _ in self.performPaste(mode: .formatting) })
+            }
+            alert.addAction(UIAlertAction(title: PanelStrings.cancel, style: .cancel))
             self.present(alert, animated: true)
         }
         backRS2(reload: false)
+    }
+
+    private func performPaste(mode: PasteMode) {
+        // Paste rewrites the sheet from disk: unsaved edits must be in the file
+        // first, or they'd be re-applied over the pasted cells later.
+        guard self.flushPendingXlsxChangesIfNeeded() else {
+            let failed = UIAlertController(title: nil, message: PanelStrings.pasteFailed, preferredStyle: .alert)
+            failed.addAction(UIAlertAction(title: "OK", style: .default))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.present(failed, animated: true) }
+            return
+        }
+        let undoBefore = self.beginSnapshotStep()
+        self.takeDailyBackup(msg: "before_copyPaste_")
+        let appd : AppDelegate = UIApplication.shared.delegate as! AppDelegate
+        let sheetIdx = Int(appd.sheetNameIds[self.currentFileNameCollectionViewIdx.item])
+        appd.wsSheetIndex = sheetIdx!
+        print("wsSheetIndex",appd.wsSheetIndex)
+
+
+        //find paste origin point
+        let destBaseCol = self.currentindex.item
+        let destBaseRow = self.realRow(forDisplaySection: self.currentindex.section)
+
+        var locationIndex: [String: Int] = [:]
+        locationIndex.reserveCapacity(self.location.count)
+        for (idx, loc) in self.location.enumerated() {
+            if locationIndex[loc] == nil {
+                locationIndex[loc] = idx
+            }
+        }
+
+        let copyBuffer = self.rangeCopyBuffer
+
+        //start copying
+        let sameFile = self.rangeCopySourcePath == self.local_xlsx_file_path
+        let dCol = destBaseCol - self.rangeCopyOrigin.col
+        let dRow = destBaseRow - self.rangeCopyOrigin.row
+        for item in copyBuffer {
+            let destCol = destBaseCol + item.colOffset
+            let destRow = destBaseRow + item.rowOffset
+            let destLocStr = "\(destCol),\(destRow)"
+
+            // nil = leave the destination's contents / formatting as they are.
+            let newContent: String?
+            switch mode {
+            case .all:
+                newContent = item.content.hasPrefix("=")
+                    ? "=" + FormulaShift.shift(String(item.content.dropFirst()), dCol: dCol, dRow: dRow)
+                    : item.content
+            case .values:
+                // "error" is the app's own display marker, not a value: leave the
+                // destination alone rather than write the word into the file.
+                newContent = (item.content.hasPrefix("=") && FormulaResult.isAppError(item.value)) ? nil : item.value
+            case .formatting:
+                newContent = nil
+            }
+            let newStyle: String? = (mode != .values && sameFile) ? item.styleId : nil
+
+            if let existingIdx = locationIndex[destLocStr] {
+                if let c = newContent {
+                    self.content[existingIdx] = c
+                    // The pasted value supersedes whatever formula was
+                    // here before -- see the matching fix in
+                    // reapplyPendingXlsxChanges for why a stale
+                    // preserved fragment can't be left in place.
+                    if existingIdx < self.cellFormulaXml.count {
+                        self.cellFormulaXml[existingIdx] = ""
+                    }
+                }
+                if let st = newStyle, existingIdx < self.cellStyleId.count {
+                    self.cellStyleId[existingIdx] = st
+                }
+            } else {
+                // Nothing to write into an empty cell for a format-less formatting paste.
+                if newContent == nil && (newStyle ?? "").isEmpty { continue }
+                locationIndex[destLocStr] = self.location.count
+                self.location.append(destLocStr)
+                self.content.append(newContent ?? "")
+                self.textsize.append("10")
+                self.tcolor.append("black")
+                self.bgcolor.append("white")
+                let excelCol = ExcelHelper().GetExcelColumnName(columnNumber: destCol)
+                self.locationInExcel.append("\(excelCol)\(destRow)")
+                self.cellStyleId.append(newStyle ?? "")
+                self.cellFormulaXml.append("")
+            }
+        }
+
+        let serviceInstance = Service(imp_sheetNumber: 0, imp_stringContents: [String](), imp_locations: [String](), imp_idx: [Int](), imp_fileName: "",imp_formula:[String]())
+        let rlt = serviceInstance.testRangeOperationsBox(fp: self.local_xlsx_file_path,content: self.content, locationInExcel:self.locationInExcel, styleIds: self.cellStyleId, formulaXmls: self.cellFormulaXml )
+        self.finishSnapshotStep(before: undoBefore, succeeded: rlt == true)
+        
+        // nil = exception, false = the sheet rewrite failed. Either
+        // way the file on disk is unchanged, so fall through to the
+        // reload below: it puts the grid back in step with the file
+        // (content was already mutated above) instead of leaving
+        // values on screen that were never saved.
+        if rlt != true {
+            let failed = UIAlertController(title: nil, message: PanelStrings.pasteFailed, preferredStyle: .alert)
+            failed.addAction(UIAlertAction(title: "OK", style: .default))
+            // This handler runs while the confirm alert is still
+            // dismissing; presenting immediately would be dropped.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                self.present(failed, animated: true)
+            }
+        }
+        
+        self.f_calculated.removeAll()
+        self.f_content.removeAll()
+        self.content.removeAll()
+        self.location.removeAll()
+        self.f_location_alphabet.removeAll()
+
+        //print("sheet changed",indexPath.item)
+        self.stringboxText = ""
+
+        print("go to file view")
+        self.tempRangeSelected = []
+
+
+        // Present the target view controller after LoadingFileController's view has appeared
+        DispatchQueue.main.async {
+            // See matching comment on the row/col insert-delete operations --
+            // setting collectionViewCellSizeChanged=1 and clearing
+            // cswLocation/customSizedWidth here, right before loadExcelSheet,
+            // rather than synchronously above, avoids the ordinary UIKit
+            // layout pass consuming the flag early with not-yet-repopulated
+            // width/merge data.
+            appd.collectionViewCellSizeChanged = 1
+            appd.cswLocation.removeAll()
+            appd.customSizedWidth.removeAll()
+            appd.cshLocation.removeAll()
+            appd.customSizedHeight.removeAll()
+
+            //                self.present(targetViewController, animated: true, completion: nil)
+            self.loadExcelSheet(idx: appd.wsSheetIndex, clearUndo: false){
+                // Assuming `collectionView` is your UICollectionView instance
+                if let customLayout = self.myCollectionView.collectionViewLayout as? CustomCollectionViewLayout {
+                    customLayout.resetCellAttrsDictionaryItemZindex()
+                    customLayout.prepare()
+                    customLayout.invalidateLayout() // Call the method on the instance
+                    self.myCollectionView.reloadData()
+                } else {
+                    print("CustomCollectionViewLayout is not set as the current layout")
+                }
+            }
+            
+        }
+        
     }
     
     @objc func fillDateInSelectedCellContent(direction:Int ) {

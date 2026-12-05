@@ -503,6 +503,20 @@ enum PanelStrings {
               "da": "Indsæt kopierede værdier", "ar": "لصق القيم المنسوخة"], en: "Paste Copied Values")
     }
 
+    static var pasteValuesOnly: String {
+        pick(["ja": "値のみ", "zh": "仅值", "zh-Hant": "僅值",
+              "fr": "Valeurs uniquement", "de": "Nur Werte", "es": "Solo valores",
+              "it": "Solo valori", "ru": "Только значения", "sv": "Endast värden",
+              "da": "Kun værdier", "ar": "القيم فقط"], en: "Values only")
+    }
+
+    static var pasteFormattingOnly: String {
+        pick(["ja": "書式のみ", "zh": "仅格式", "zh-Hant": "僅格式",
+              "fr": "Mise en forme uniquement", "de": "Nur Formatierung", "es": "Solo formato",
+              "it": "Solo formattazione", "ru": "Только формат", "sv": "Endast formatering",
+              "da": "Kun formatering", "ar": "التنسيق فقط"], en: "Formatting only")
+    }
+
     static func pasteConfirm(count: Int, cell: String) -> String {
         pick(["ja": "コピーした\(count)個のセルをセル\(cell)から貼り付けますか？",
               "zh": "从单元格\(cell)开始粘贴\(count)个已复制的单元格？",
