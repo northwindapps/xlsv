@@ -147,10 +147,19 @@ enum XlsxIntegrityChecker {
             add("malformedXml|\(ctPath)", "")
             return out
         }
-        var defaults = Set<String>(), overrides = Set<String>()
+        var defaultTypes = [String: String](), overrideTypes = [String: String]()
         for el in ct {
-            if el.name == "Default", let ext = el.attrs["Extension"] { defaults.insert(ext.lowercased()) }
-            if el.name == "Override", let pn = el.attrs["PartName"] { overrides.insert(normalize(pn.removingPercentEncoding ?? pn)) }
+            if el.name == "Default", let ext = el.attrs["Extension"] { defaultTypes[ext.lowercased()] = el.attrs["ContentType"] ?? "" }
+            if el.name == "Override", let pn = el.attrs["PartName"] {
+                overrideTypes[normalize(pn.removingPercentEncoding ?? pn)] = el.attrs["ContentType"] ?? ""
+            }
+        }
+        let defaults = Set(defaultTypes.keys), overrides = Set(overrideTypes.keys)
+        func contentType(of part: String) -> String? {
+            if let t = overrideTypes[part] { return t }
+            let file = part.split(separator: "/").last.map(String.init) ?? part
+            let pieces = file.split(separator: ".", omittingEmptySubsequences: false)
+            return pieces.count > 1 ? defaultTypes[String(pieces.last!).lowercased()] : nil
         }
         for p in pkg.paths where p != ctPath {
             // Not NSString.pathExtension: that treats ".rels" as an extension-less hidden file.
@@ -198,6 +207,21 @@ enum XlsxIntegrityChecker {
         func relTargets(typeSuffix: String) -> [String] {
             wbRels.filter { ($0.attrs["Type"] ?? "").hasSuffix(typeSuffix) && $0.attrs["TargetMode"] != "External" }
                 .compactMap { $0.attrs["Target"].map { resolve($0, base: wbBase) } }
+        }
+
+        // Spreadsheet parts need their own content type; a catch-all
+        // <Default Extension="xml" ContentType="application/xml"/> is not enough
+        // (old Add Sheet builds left worksheets typed that way).
+        if let t = contentType(of: wbPath), !((t.contains("spreadsheetml") || t.contains("ms-excel")) && t.hasSuffix(".main+xml")) {
+            add("wrongContentType|\(wbPath)", t)
+        }
+        for r in wbRels where r.attrs["TargetMode"] != "External" {
+            guard let type = r.attrs["Type"], let t = r.attrs["Target"],
+                  let expected = XlsxPackageRepair.expectedContentType(relType: type) else { continue }
+            let part = resolve(t, base: wbBase)
+            guard pkg.paths.contains(part) else { continue }  // reported as danglingRel
+            let actual = contentType(of: part) ?? ""
+            if actual != expected { add("wrongContentType|\(part)", actual) }
         }
 
         // --- workbook.xml sheets.
@@ -779,5 +803,64 @@ extension FileManager {
             try? removeItem(at: staging)
             throw error
         }
+    }
+}
+
+
+// MARK: - Self-repair before saving
+
+enum XlsxPackageRepair {
+    private static let byRelType: [String: String] = [
+        "/worksheet": "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
+        "/chartsheet": "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml",
+        "/styles": "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
+        "/sharedStrings": "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml",
+        "/theme": "application/vnd.openxmlformats-officedocument.theme+xml",
+    ]
+
+    /// Content type a workbook relationship's target must have, for the types we know.
+    static func expectedContentType(relType: String) -> String? {
+        guard let slash = relType.lastIndex(of: "/") else { return nil }
+        return byRelType[String(relType[slash...])]
+    }
+
+    /// Adds a missing <Override> for every worksheet/styles/sharedStrings/theme
+    /// part the workbook links to. Heals files written by older builds (Add
+    /// Sheet used to skip the Override) the next time they are saved. Never
+    /// changes an Override that is already there. Returns the parts it fixed.
+    @discardableResult
+    static func addMissingContentTypes(packageDir: URL) -> [String] {
+        let ctURL = packageDir.appendingPathComponent("[Content_Types].xml")
+        let relsURL = packageDir.appendingPathComponent("xl/_rels/workbook.xml.rels")
+        guard var ct = try? String(contentsOf: ctURL, encoding: .utf8),
+              let rels = try? String(contentsOf: relsURL, encoding: .utf8),
+              ct.contains("</Types>") else { return [] }
+        var fixed = [String]()
+        for rel in SheetDuplicator.parseRelationships(rels) where rel.targetMode != "External" {
+            guard let type = expectedContentType(relType: rel.type) else { continue }
+            let t = rel.target.removingPercentEncoding ?? rel.target
+            var segs = [Substring]()
+            for seg in (t.hasPrefix("/") ? String(t.dropFirst()) : "xl/" + t).split(separator: "/") {
+                if seg == "." { continue }
+                if seg == ".." { _ = segs.popLast(); continue }
+                segs.append(seg)
+            }
+            let part = segs.joined(separator: "/")
+            guard FileManager.default.fileExists(atPath: packageDir.appendingPathComponent(part).path),
+                  ct.range(of: #"PartName\s*=\s*"/"# + NSRegularExpression.escapedPattern(for: part) + "\"",
+                           options: .regularExpression) == nil else { continue }
+            ct = Service.contentTypesAdding(ct, partName: "/" + part, contentType: type)
+            fixed.append(part)
+        }
+        if !fixed.isEmpty {
+            do {
+                try ct.write(to: ctURL, atomically: true, encoding: .utf8)
+                print("XlsxPackageRepair: added content types for", fixed)
+            } catch {
+                print("XlsxPackageRepair: could not write [Content_Types].xml:", error)
+                return []
+            }
+        }
+        return fixed
     }
 }

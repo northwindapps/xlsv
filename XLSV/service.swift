@@ -2053,6 +2053,8 @@ class Service {
                 let fpURL = URL(fileURLWithPath: fp)
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
+                // Heal files older builds left without a part content type (contents listed in `files` are unaffected).
+                XlsxPackageRepair.addMissingContentTypes(packageDir: subdirectoryURL)
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
                 // Refuse to replace the original if the rebuilt package is structurally broken.
                 try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
@@ -2638,6 +2640,8 @@ class Service {
                 let fpURL = URL(fileURLWithPath: fp)
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
+                // Heal files older builds left without a part content type (contents listed in `files` are unaffected).
+                XlsxPackageRepair.addMissingContentTypes(packageDir: subdirectoryURL)
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
                 // Refuse to replace the original if the rebuilt package is structurally broken.
                 try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
@@ -2890,6 +2894,8 @@ class Service {
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
                 let __rezipStart = CFAbsoluteTimeGetCurrent()
+                // Heal files older builds left without a part content type (contents listed in `files` are unaffected).
+                XlsxPackageRepair.addMissingContentTypes(packageDir: subdirectoryURL)
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
                 // Refuse to replace the original if the rebuilt package is structurally broken.
                 try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
@@ -3159,6 +3165,8 @@ class Service {
             // Rezip once and overwrite fp once.
             let files = try FileManager.default.contentsOfDirectory(at: subdirectoryURL, includingPropertiesForKeys: nil)
             let fpURL = URL(fileURLWithPath: fp)
+            // Heal files older builds left without a part content type (contents listed in `files` are unaffected).
+            XlsxPackageRepair.addMissingContentTypes(packageDir: subdirectoryURL)
             let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
             // Refuse to replace the original if the rebuilt package is structurally broken.
             try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
@@ -3269,6 +3277,8 @@ class Service {
                 let fpURL = URL(fileURLWithPath: fp)
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
+                // Heal files older builds left without a part content type (contents listed in `files` are unaffected).
+                XlsxPackageRepair.addMissingContentTypes(packageDir: subdirectoryURL)
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
                 // Refuse to replace the original if the rebuilt package is structurally broken.
                 try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
@@ -3399,6 +3409,8 @@ class Service {
                 let fpURL = URL(fileURLWithPath: fp)
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
+                // Heal files older builds left without a part content type (contents listed in `files` are unaffected).
+                XlsxPackageRepair.addMissingContentTypes(packageDir: subdirectoryURL)
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
                 // Refuse to replace the original if the rebuilt package is structurally broken.
                 try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
@@ -3529,6 +3541,8 @@ class Service {
                 let fpURL = URL(fileURLWithPath: fp)
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
+                // Heal files older builds left without a part content type (contents listed in `files` are unaffected).
+                XlsxPackageRepair.addMissingContentTypes(packageDir: subdirectoryURL)
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
                 // Refuse to replace the original if the rebuilt package is structurally broken.
                 try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
@@ -3659,6 +3673,8 @@ class Service {
                 let fpURL = URL(fileURLWithPath: fp)
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
+                // Heal files older builds left without a part content type (contents listed in `files` are unaffected).
+                XlsxPackageRepair.addMissingContentTypes(packageDir: subdirectoryURL)
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
                 // Refuse to replace the original if the rebuilt package is structurally broken.
                 try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
@@ -3856,6 +3872,8 @@ class Service {
                 let fpURL = URL(fileURLWithPath: fp)
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
+                // Heal files older builds left without a part content type (contents listed in `files` are unaffected).
+                XlsxPackageRepair.addMissingContentTypes(packageDir: subdirectoryURL)
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
                 // Refuse to replace the original if the rebuilt package is structurally broken.
                 try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
@@ -4008,6 +4026,8 @@ class Service {
                 let fpURL = URL(fileURLWithPath: fp)
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
+                // Heal files older builds left without a part content type (contents listed in `files` are unaffected).
+                XlsxPackageRepair.addMissingContentTypes(packageDir: subdirectoryURL)
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
                 // Refuse to replace the original if the rebuilt package is structurally broken.
                 try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)
@@ -4174,6 +4194,8 @@ class Service {
                 let fpURL = URL(fileURLWithPath: fp)
                 let productURL = subdirectoryURL.appendingPathComponent(fpURL.lastPathComponent)
                 //appendingPathComponent("imported2.xlsx")
+                // Heal files older builds left without a part content type (contents listed in `files` are unaffected).
+                XlsxPackageRepair.addMissingContentTypes(packageDir: subdirectoryURL)
                 let zipFilePath = try Zip.quickZipFiles(files, fileName: "outputInAppContainer")
                 // Refuse to replace the original if the rebuilt package is structurally broken.
                 try XlsxIntegrityChecker.verifySave(packageDirectory: subdirectoryURL, zip: zipFilePath, original: fpURL)

@@ -1829,3 +1829,26 @@ final class BackupNameTests: XCTestCase {
         XCTAssertEqual(ExcelHelper.backupBaseName(fromTyped: "見積書"), "見積書")
     }
 }
+
+// MARK: - Content types (worksheet typed only by the "xml" Default)
+
+extension XlsxIntegrityCheckerTests {
+
+    private func dropSheet2Override(_ d: URL) throws {
+        try edit(d, "[Content_Types].xml") {
+            $0.replacingOccurrences(of: #"<Override PartName="/xl/worksheets/sheet2.xml"[^>]*/>"#, with: "", options: .regularExpression)
+        }
+    }
+
+    func testWorksheetWithoutOverrideIsFlagged() throws {
+        try assertRejected("worksheet typed application/xml", expectKind: "wrongContentType") { try dropSheet2Override($0) }
+    }
+
+    func testRepairAddsMissingWorksheetOverride() throws {
+        let dir = try unpack(try template)
+        try dropSheet2Override(dir)
+        XCTAssertEqual(XlsxPackageRepair.addMissingContentTypes(packageDir: dir), ["xl/worksheets/sheet2.xml"])
+        XCTAssertEqual(XlsxPackageRepair.addMissingContentTypes(packageDir: dir), [], "second run changes nothing")
+        XCTAssertEqual(XlsxIntegrityChecker.issues(in: XlsxIntegrityChecker.package(directory: dir)).map(\.key), [])
+    }
+}
