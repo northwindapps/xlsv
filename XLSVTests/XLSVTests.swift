@@ -1818,3 +1818,14 @@ extension XlsxIntegrityCheckerTests {
         try assertClean(dir)
     }
 }
+
+final class BackupNameTests: XCTestCase {
+    func testTypedNameCleanup() {
+        XCTAssertEqual(ExcelHelper.backupBaseName(fromTyped: "backup.xlsx"), "backup")
+        XCTAssertEqual(ExcelHelper.backupBaseName(fromTyped: "  Budget.XLSX "), "Budget")
+        XCTAssertEqual(ExcelHelper.backupBaseName(fromTyped: "data.csv"), "data")
+        XCTAssertEqual(ExcelHelper.backupBaseName(fromTyped: "a/b:c"), "a-b-c")
+        XCTAssertEqual(ExcelHelper.backupBaseName(fromTyped: "   "), "")
+        XCTAssertEqual(ExcelHelper.backupBaseName(fromTyped: "見積書"), "見積書")
+    }
+}

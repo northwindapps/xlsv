@@ -9677,8 +9677,13 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         )
         
         // Add text field
+        // Prefilled with the open file's name so Save works with one tap.
+        let appdForName = UIApplication.shared.delegate as! AppDelegate
+        let defaultName = ExcelHelper.defaultBackupName(filePath: appdForName.imported_xlsx_file_path)
         alert.addTextField { textField in
             textField.placeholder = PanelStrings.fileNameExample
+            textField.text = defaultName
+            textField.clearButtonMode = .whileEditing
         }
         
         // Save action
@@ -9690,64 +9695,29 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         // captures self, self stays trapped in it forever too.
         let saveAction = UIAlertAction(title: PanelStrings.save, style: .default) { [weak self, weak alert] _ in
             guard let self = self else { return }
-            let fileName = alert?.textFields?.first?.text ?? ""
+            let fileName = ExcelHelper.backupBaseName(fromTyped: alert?.textFields?.first?.text ?? "")
 
             if fileName.isEmpty {
                 self.showResultAlert(title: PanelStrings.invalidName, message: PanelStrings.pleaseEnterFileName)
                 return
             }
 
-            // The disk write below (CSV or xlsx) can take real time on a
-            // large file -- showLoading()/hideLoading() give the user
-            // feedback (doesn't make the write itself faster); the
-            // DispatchQueue.main.async hop gives the spinner one runloop
-            // turn to actually paint before the synchronous work blocks the
-            // main thread (same pattern as applyRowFilters()/proceedToEmail()).
-            self.showLoading()
-            DispatchQueue.main.async {
-                // A CSV-mode sheet has no source .xlsx to hand off to
-                // writeXlsxBackup -- write a .csv backup directly from content/
-                // location instead, into the same Backups/FileFill directory.
-                if self.isCSV {
-                    let url = self.writeCsvBackup(filename: fileName)
-                    self.hideLoading()
-                    if url == nil {
-                        self.showResultAlert(title: PanelStrings.saveFailed, message: PanelStrings.backupFailedMessage)
-                    } else {
-                        self.showResultAlert(title: PanelStrings.backupSaved, message: PanelStrings.backupSavedMessage)
-                    }
-                    return
-                }
-
-                // Explicit save action reading straight off disk below -- must see
-                // any not-yet-flushed edits first (see PendingXlsxChangeSet.swift).
-                self.flushPendingXlsxChangesIfNeeded()
-
-                let serviceInstance = Service(
-                    imp_sheetNumber: 0,
-                    imp_stringContents: [String](),
-                    imp_locations: [String](),
-                    imp_idx: [Int](),
-                    imp_fileName: "",
-                    imp_formula: [String]()
-                )
-
-                let appd = UIApplication.shared.delegate as! AppDelegate
-
-                let url = serviceInstance.writeXlsxBackup(
-                    fp: appd.imported_xlsx_file_path.isEmpty ? "" : appd.imported_xlsx_file_path,
-                    filename: fileName,
-                    filenameSuffix: "_ff"
-                )
-
-                self.hideLoading()
-
-                if url == nil {
-                    self.showResultAlert(title: PanelStrings.saveFailed, message: PanelStrings.backupFailedMessage)
-                } else {
-                    self.showResultAlert(title: PanelStrings.backupSaved, message: PanelStrings.backupSavedMessage)
-                }
+            // Same name as an existing backup: ask before replacing it.
+            let appd = UIApplication.shared.delegate as! AppDelegate
+            if !self.isCSV,
+               let existing = ExcelHelper.namedXlsxBackupURL(name: fileName, filePath: appd.imported_xlsx_file_path, forFileFill: true),
+               FileManager.default.fileExists(atPath: existing.path) {
+                let confirm = UIAlertController(title: PanelStrings.backupExistsTitle,
+                                                message: PanelStrings.backupExistsMessage(existing.lastPathComponent),
+                                                preferredStyle: .alert)
+                confirm.addAction(UIAlertAction(title: PanelStrings.cancel, style: .cancel))
+                confirm.addAction(UIAlertAction(title: PanelStrings.replace, style: .destructive) { [weak self] _ in
+                    self?.performBackupSave(fileName: fileName)
+                })
+                self.present(confirm, animated: true)
+                return
             }
+            self.performBackupSave(fileName: fileName)
         }
         
         // Cancel action
@@ -9755,6 +9725,62 @@ class FileFillViewController: UIViewController, UICollectionViewDataSource, UICo
         alert.addAction(saveAction)
         
         self.present(alert, animated: true)
+    }
+
+    /// The actual Save Backup write, after the name is validated/confirmed.
+    private func performBackupSave(fileName: String) {
+
+        // The disk write below (CSV or xlsx) can take real time on a
+        // large file -- showLoading()/hideLoading() give the user
+        // feedback (doesn't make the write itself faster); the
+        // DispatchQueue.main.async hop gives the spinner one runloop
+        // turn to actually paint before the synchronous work blocks the
+        // main thread (same pattern as applyRowFilters()/proceedToEmail()).
+        self.showLoading()
+        DispatchQueue.main.async {
+            // A CSV-mode sheet has no source .xlsx to hand off to
+            // writeXlsxBackup -- write a .csv backup directly from content/
+            // location instead, into the same Backups/FileFill directory.
+            if self.isCSV {
+                let url = self.writeCsvBackup(filename: fileName)
+                self.hideLoading()
+                if url == nil {
+                    self.showResultAlert(title: PanelStrings.saveFailed, message: PanelStrings.backupFailedMessage)
+                } else {
+                    self.showResultAlert(title: PanelStrings.backupSaved, message: PanelStrings.backupSavedMessage)
+                }
+                return
+            }
+
+            // Explicit save action reading straight off disk below -- must see
+            // any not-yet-flushed edits first (see PendingXlsxChangeSet.swift).
+            self.flushPendingXlsxChangesIfNeeded()
+
+            let serviceInstance = Service(
+                imp_sheetNumber: 0,
+                imp_stringContents: [String](),
+                imp_locations: [String](),
+                imp_idx: [Int](),
+                imp_fileName: "",
+                imp_formula: [String]()
+            )
+
+            let appd = UIApplication.shared.delegate as! AppDelegate
+
+            let url = serviceInstance.writeXlsxBackup(
+                fp: appd.imported_xlsx_file_path.isEmpty ? "" : appd.imported_xlsx_file_path,
+                filename: fileName,
+                filenameSuffix: "_ff"
+            )
+
+            self.hideLoading()
+
+            if url == nil {
+                self.showResultAlert(title: PanelStrings.saveFailed, message: PanelStrings.backupFailedMessage)
+            } else {
+                self.showResultAlert(title: PanelStrings.backupSaved, message: PanelStrings.backupSavedMessage)
+            }
+        }
     }
 
     // Builds a CSV string from content/location (same row/column-walking shape

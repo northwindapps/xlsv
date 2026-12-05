@@ -309,6 +309,27 @@ enum PanelStrings {
               "da": "Celleformat", "ar": "تنسيق الخلية"], en: "Cell format")
     }
 
+    static var backupExistsTitle: String {
+        pick(["ja": "同じ名前のバックアップがあります", "zh": "已存在同名备份", "zh-Hant": "已有同名備份",
+              "fr": "Une sauvegarde porte déjà ce nom", "de": "Sicherung existiert bereits", "es": "Ya existe una copia con ese nombre",
+              "it": "Esiste già un backup con questo nome", "ru": "Копия с таким именем уже есть", "sv": "Säkerhetskopian finns redan",
+              "da": "Sikkerhedskopien findes allerede", "ar": "توجد نسخة احتياطية بهذا الاسم"], en: "Backup already exists")
+    }
+
+    static func backupExistsMessage(_ name: String) -> String {
+        pick(["ja": "「\(name)」を置き換えますか？", "zh": "要替换“\(name)”吗？", "zh-Hant": "要取代「\(name)」嗎？",
+              "fr": "Remplacer « \(name) » ?", "de": "„\(name)“ ersetzen?", "es": "¿Reemplazar «\(name)»?",
+              "it": "Sostituire «\(name)»?", "ru": "Заменить «\(name)»?", "sv": "Ersätta ”\(name)”?",
+              "da": "Erstat “\(name)”?", "ar": "استبدال «\(name)»؟"], en: "Replace \u{201C}\(name)\u{201D}?")
+    }
+
+    static var replace: String {
+        pick(["ja": "置き換える", "zh": "替换", "zh-Hant": "取代",
+              "fr": "Remplacer", "de": "Ersetzen", "es": "Reemplazar",
+              "it": "Sostituisci", "ru": "Заменить", "sv": "Ersätt",
+              "da": "Erstat", "ar": "استبدال"], en: "Replace")
+    }
+
     static var saveBlockedTitle: String {
         pick(["ja": "保存できませんでした", "zh": "无法保存", "zh-Hant": "無法儲存",
               "fr": "Enregistrement impossible", "de": "Speichern nicht möglich", "es": "No se pudo guardar",

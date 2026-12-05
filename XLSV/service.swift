@@ -4456,8 +4456,9 @@ class Service {
             // explicit-named-save filenames reliably end with it.
             var newFileName = "\(nameWithoutExtension)_\(timestamp)\(filenameSuffix).\(fileExtension)"
 
-            if filename.replacingOccurrences(of: " ", with: "") != ""{
-                newFileName = "\(filename)\(filenameSuffix).\(fileExtension)"
+            let typedName = ExcelHelper.backupBaseName(fromTyped: filename)
+            if !typedName.isEmpty {
+                newFileName = "\(typedName)\(filenameSuffix).\(fileExtension)"
             }
             
             let backupURL = backupDirURL!.appendingPathComponent(newFileName)

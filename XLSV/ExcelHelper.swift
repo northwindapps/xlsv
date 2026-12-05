@@ -2538,3 +2538,33 @@ extension ExcelHelper {
         return (content, location, maxRow, maxColumn)
     }
 }
+
+
+// MARK: - Named backup file names (Save Backup prompt)
+
+extension ExcelHelper {
+    /// What the user typed -> the bare name used in the backup file name.
+    /// "budget.xlsx " -> "budget"; path separators can't create subfolders.
+    static func backupBaseName(fromTyped typed: String) -> String {
+        var name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        for ext in [".xlsx", ".csv"] where name.lowercased().hasSuffix(ext) {
+            name = String(name.dropLast(ext.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+    }
+
+    /// Prefill for the prompt: the open file's name without extension.
+    static func defaultBackupName(filePath: String) -> String {
+        let appd = UIApplication.shared.delegate as! AppDelegate
+        let raw = appd.excelfilename.isEmpty ? URL(fileURLWithPath: filePath).lastPathComponent : appd.excelfilename
+        return backupBaseName(fromTyped: (raw.removingPercentEncoding ?? raw) as String)
+            .replacingOccurrences(of: #"\.[A-Za-z0-9]{1,5}$"#, with: "", options: .regularExpression)
+    }
+
+    /// Where Service.writeXlsxBackup(filename:) will write a named xlsx backup.
+    static func namedXlsxBackupURL(name: String, filePath: String, forFileFill: Bool) -> URL? {
+        let ext = URL(fileURLWithPath: filePath).pathExtension
+        return ExcelHelper().getBackupDirectory(forFileFill: forFileFill)?
+            .appendingPathComponent("\(name)\(forFileFill ? "_ff" : "").\(ext.isEmpty ? "xlsx" : ext)")
+    }
+}
