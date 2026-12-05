@@ -260,7 +260,7 @@ Copyright 2019 Yujin Yano . All rights reserved.</string>
                                 <rect key="frame" x="10" y="706" width="394" height="30"/>
                                 <state key="normal" title="↩︎"/>
                                 <connections>
-                                    <action selector="middiumCell:" destination="XM5-Uu-5U1" eventType="touchUpInside" id="o6E-q7-shc"/>
+                                    <action selector="returnHome:" destination="XM5-Uu-5U1" eventType="touchUpInside" id="o6E-q7-shc"/>
                                 </connections>
                             </button>
                         </subviews>

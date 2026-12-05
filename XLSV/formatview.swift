@@ -330,6 +330,35 @@ enum PanelStrings {
               "da": "Erstat", "ar": "استبدال"], en: "Replace")
     }
 
+    static var language: String {
+        pick(["ja": "言語", "zh": "语言", "zh-Hant": "語言",
+              "fr": "Langue", "de": "Sprache", "es": "Idioma",
+              "it": "Lingua", "ru": "Язык", "sv": "Språk",
+              "da": "Sprog", "ar": "اللغة"], en: "Language")
+    }
+
+    static var systemDefault: String {
+        pick(["ja": "端末の設定", "zh": "跟随系统", "zh-Hant": "跟隨系統",
+              "fr": "Langue de l'appareil", "de": "Gerätesprache", "es": "Idioma del dispositivo",
+              "it": "Lingua del dispositivo", "ru": "Как на устройстве", "sv": "Enhetens språk",
+              "da": "Enhedens sprog", "ar": "لغة الجهاز"], en: "Device language")
+    }
+
+    static var languageRestart: String {
+        pick(["ja": "XLSVを閉じて再度開くと、新しい言語が適用されます。",
+              "zh": "关闭并重新打开 XLSV 后即可使用新语言。",
+              "zh-Hant": "關閉並重新開啟 XLSV 後即可使用新語言。",
+              "fr": "Fermez puis rouvrez XLSV pour appliquer la nouvelle langue.",
+              "de": "Schließen Sie XLSV und öffnen Sie es erneut, um die neue Sprache zu verwenden.",
+              "es": "Cierra y vuelve a abrir XLSV para aplicar el nuevo idioma.",
+              "it": "Chiudi e riapri XLSV per applicare la nuova lingua.",
+              "ru": "Закройте и снова откройте XLSV, чтобы применить новый язык.",
+              "sv": "Stäng och öppna XLSV igen för att använda det nya språket.",
+              "da": "Luk og åbn XLSV igen for at bruge det nye sprog.",
+              "ar": "أغلق XLSV ثم أعد فتحه لتطبيق اللغة الجديدة."],
+             en: "Close and reopen XLSV to use the new language.")
+    }
+
     static var saveBlockedTitle: String {
         pick(["ja": "保存できませんでした", "zh": "无法保存", "zh-Hant": "無法儲存",
               "fr": "Enregistrement impossible", "de": "Speichern nicht möglich", "es": "No se pudo guardar",
